@@ -1,0 +1,42 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Scrcpy Cam</string>
+    <string name="xposed_description">Receives live camera stream from iOS Scrcpy Remote (SCAM v1) and injects it into Camera1/Camera2/CameraX apps with transparent physical-camera bypass when idle.</string>
+
+    <string name="status_module_active">LSPosed Active</string>
+    <string name="status_module_inactive">LSPosed Inactive (enable module in LSPosed Manager)</string>
+    <string name="status_service_stopped">Receiver Stopped</string>
+    <string name="status_service_waiting">Listening on port %1$d — Waiting for iPhone</string>
+    <string name="status_service_streaming">Streaming from %1$s</string>
+
+    <string name="btn_start_service">Start Receiver Service</string>
+    <string name="btn_stop_service">Stop Receiver Service</string>
+    <string name="btn_copy">Copy</string>
+    <string name="btn_apply_port">Apply</string>
+    <string name="btn_refresh_ips">Refresh</string>
+
+    <string name="section_connection">Receiver Addresses (Connect iPhone here)</string>
+    <string name="section_preview">Live Preview</string>
+    <string name="section_settings">Virtual Camera Settings</string>
+
+    <string name="preview_placeholder">No active iPhone stream\nStart receiver and push from iOS Scrcpy Remote</string>
+    <string name="label_virtual_cam_enabled">Enable Virtual Camera Takeover</string>
+    <string name="desc_virtual_cam_enabled">Turn off to force bypass and restore physical camera immediately</string>
+    <string name="label_listen_port">TCP Listen Port</string>
+    <string name="label_rotation_override">Rotation Override</string>
+    <string name="label_mirror_horizontal">Mirror Horizontal</string>
+
+    <string name="rot_auto">Auto</string>
+    <string name="rot_0">0°</string>
+    <string name="rot_90">90°</string>
+    <string name="rot_180">180°</string>
+    <string name="rot_270">270°</string>
+
+    <string name="copied_toast">Copied %1$s</string>
+    <string name="invalid_port_toast">Port must be between 1024 and 65535</string>
+    <string name="no_ip_detected">No active IPv4 network interface detected</string>
+
+    <string name="notif_channel_name">Remote Camera Receiver</string>
+    <string name="notif_channel_desc">Keeps TCP stream receiver and local LSPosed frame relay running</string>
+    <string name="notif_action_stop">Stop</string>
+</resources>

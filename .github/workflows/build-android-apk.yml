@@ -1,0 +1,70 @@
+name: Build Android Cam Receiver APK
+
+on:
+  push:
+    branches:
+      - main
+      - 'feat/**'
+      - 'fengkaobanli/**'
+    paths:
+      - 'android-cam/**'
+      - '.github/workflows/build-android-apk.yml'
+  pull_request:
+    paths:
+      - 'android-cam/**'
+      - '.github/workflows/build-android-apk.yml'
+  workflow_dispatch:
+
+jobs:
+  build-android:
+    name: Test & Build Android APK
+    runs-on: ubuntu-latest
+
+    defaults:
+      run:
+        working-directory: android-cam
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Setup Gradle cache
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-home-cache-cleanup: true
+
+      - name: Make gradlew executable
+        run: chmod +x gradlew
+
+      - name: Run Unit Tests & Assemble Debug/Release APKs
+        run: ./gradlew testDebugUnitTest assembleDebug assembleRelease --stacktrace
+
+      - name: Rename APKs for clear distribution
+        run: |
+          mkdir -p dist
+          cp app/build/outputs/apk/debug/app-debug.apk dist/scrcpy-cam-debug.apk
+          cp app/build/outputs/apk/release/app-release.apk dist/scrcpy-cam-release.apk
+          ls -lh dist/
+
+      - name: Upload Android APK Artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: scrcpy-cam-android-apk
+          path: |
+            android-cam/dist/scrcpy-cam-debug.apk
+            android-cam/dist/scrcpy-cam-release.apk
+          if-no-files-found: error
+
+      - name: Upload Unit Test Report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: android-cam-unit-test-report
+          path: android-cam/app/build/reports/tests/testDebugUnitTest/
+          if-no-files-found: ignore
