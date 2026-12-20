@@ -34,6 +34,8 @@ public:
     uint32_t stream_codec() const;   // 0=none, 1=H.264, 2=JPEG
     bool     saw_jpeg() const;
     uint64_t last_activity_ns() const;
+    uint32_t sender_rotation_quarters() const;
+    bool     sender_mirror() const;
 
     int32_t width()  const { return mWidth; }
     int32_t height() const { return mHeight; }

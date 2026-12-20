@@ -108,6 +108,10 @@ int recam::cli::status()
         printf("    \"lens_filter\": \"%s\",\n", recam::lens_filter_name(h.lensFilter));
         printf("    \"allow_colorbars\": %s,\n", yn(h.allowColorbars != 0));
         printf("    \"substitute_enabled\": %s,\n", yn(h.substituteEnabled != 0));
+        printf("    \"rotation_override\": %d,\n", h.rotationOverride);
+        printf("    \"mirror_horizontal\": %s,\n", yn(h.mirrorHorizontal != 0));
+        printf("    \"sender_rotation_quarters\": %u,\n", h.senderRotationQuarters);
+        printf("    \"sender_mirror\": %s,\n", yn(h.senderMirror != 0));
         printf("    \"detected_front_streams\": %llu,\n",
                static_cast<unsigned long long>(h.detectedFrontStreams));
         printf("    \"detected_back_streams\": %llu,\n",

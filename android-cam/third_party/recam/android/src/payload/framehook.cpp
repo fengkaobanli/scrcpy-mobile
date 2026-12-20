@@ -292,6 +292,7 @@ extern "C" int64_t recam_on_return_buffer(void* thiz, const void* buffer,
         const bool subEnabled = shmsource_substitute_enabled();
         const uint32_t filterMode = shmsource_lens_filter();
         uint32_t streamFacing = kLensFacingUnknown;
+        int32_t  streamSensorOri = 90;
 
         if (!subEnabled)                        skip = "bypassed";
         else if (!g_shm && (!allowBars || !g_bars)) skip = "no source";
@@ -302,7 +303,7 @@ extern "C" int64_t recam_on_return_buffer(void* thiz, const void* buffer,
         if (!skip && !camera_geometry_supported(static_cast<uint32_t>(aw), static_cast<uint32_t>(ah)))
             skip = "unsupported dimensions";
 
-        if (!skip && !lens_filter_allows(thiz, filterMode, &streamFacing)) {
+        if (!skip && !lens_filter_allows(thiz, filterMode, &streamFacing, &streamSensorOri)) {
             shmsource_record_filtered_out();
             skip = "lens filtered";
         }
@@ -349,6 +350,8 @@ extern "C" int64_t recam_on_return_buffer(void* thiz, const void* buffer,
                 t.width  = aw;
                 t.height = ah;
                 t.format = afmt;
+                t.facing = streamFacing;
+                t.sensorOrientation = streamSensorOri;
                 t.y  = { lb.plane[0].data, lb.plane[0].rowStride, lb.plane[0].pixelStride };
                 t.cb = { lb.plane[1].data, lb.plane[1].rowStride, lb.plane[1].pixelStride };
                 t.cr = { lb.plane[2].data, lb.plane[2].rowStride, lb.plane[2].pixelStride };

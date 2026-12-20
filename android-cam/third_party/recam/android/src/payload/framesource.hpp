@@ -21,6 +21,9 @@ struct FrameTarget {
 
     Plane y, cb, cr;
 
+    uint32_t facing = 0;  // kLensFacingUnknown / Front / Back / External
+    int32_t  sensorOrientation = 90; // ANDROID_SENSOR_ORIENTATION (0/90/180/270)
+
     bool valid() const
     {
         if (!camera_geometry_supported(static_cast<uint32_t>(width), static_cast<uint32_t>(height)))

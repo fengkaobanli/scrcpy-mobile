@@ -53,8 +53,8 @@
     <string name="label_virtual_cam_enabled">启用虚拟相机接管</string>
     <string name="desc_virtual_cam_enabled">关闭后立即强制透明放行，所有应用马上恢复使用本机物理相机</string>
     <string name="label_listen_port">TCP 监听端口</string>
-    <string name="label_rotation_override">额外旋转角度（预览 / LSPosed）</string>
-    <string name="label_mirror_horizontal">水平镜像翻转（预览 / LSPosed）</string>
+    <string name="label_rotation_override">画面额外旋转（支持实时热生效）</string>
+    <string name="label_mirror_horizontal">水平镜像翻转（实时热生效，微信/前摄可一键切换）</string>
 
     <string name="rot_auto">自动</string>
     <string name="rot_0">0°</string>

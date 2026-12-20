@@ -12,6 +12,8 @@ int feed(int argc, char** argv);
 int filter(int argc, char** argv);
 // argv[0] is "enable"; argv[1] is "1"/"on"/"true" or "0"/"off"/"false".
 int enable(int argc, char** argv);
+// argv[0] is "transform"; argv[1] is rotation override (-1=auto, 0/90/180/270), argv[2] is mirror (0/1).
+int transform(int argc, char** argv);
 // Clears published frames from all lanes so the physical camera resumes immediately.
 int clear();
 

@@ -34,8 +34,10 @@ struct MetadataRoEntry {
 static_assert(sizeof(MetadataRoEntry) == 32 && offsetof(MetadataRoEntry, data) == 24,
               "camera_metadata_ro_entry_t ABI mismatch");
 
-constexpr uint32_t kAndroidLensFacing = 0x80005u;  // ANDROID_LENS_FACING
-constexpr uint8_t  kTypeByte          = 0;         // TYPE_BYTE
+constexpr uint32_t kAndroidLensFacing        = 0x80005u;  // ANDROID_LENS_FACING
+constexpr uint32_t kAndroidSensorOrientation = 0xE000Eu;  // ANDROID_SENSOR_ORIENTATION
+constexpr uint8_t  kTypeByte                 = 0;         // TYPE_BYTE
+constexpr uint8_t  kTypeInt32                = 1;         // TYPE_INT32
 
 using DeviceInfoFn         = const void* (*)(const void* device);
 using DeviceGetIdFn        = const void* (*)(const void* device);
@@ -133,12 +135,14 @@ void read_libcxx_string_safe(const void* strObj, char* out, size_t outCap)
     out[len] = '\0';
 }
 
-uint32_t query_device_facing(const void* device, char* camIdOut, size_t camIdCap)
+uint32_t query_device_facing(const void* device, char* camIdOut, size_t camIdCap,
+                             int32_t* sensorOriOut)
 {
     if (camIdOut && camIdCap > 1) {
         camIdOut[0] = '?';
         camIdOut[1] = '\0';
     }
+    if (sensorOriOut) *sensorOriOut = 90;
     if (!device || !g_deviceInfo || !g_metaGetAndLock || !g_metaUnlock || !g_findRoEntry)
         return kLensFacingUnknown;
 
@@ -166,6 +170,19 @@ uint32_t query_device_facing(const void* device, char* camIdOut, size_t camIdCap
             default: break;
         }
     }
+
+    int32_t sensorOri = (facing == kLensFacingFront) ? 270 : 90;
+    MetadataRoEntry oriEntry{};
+    if (g_findRoEntry(rawMeta, kAndroidSensorOrientation, &oriEntry) == 0 &&
+        oriEntry.type == kTypeInt32 && oriEntry.count >= 1 && oriEntry.data) {
+        int32_t rawOri = 90;
+        memcpy(&rawOri, oriEntry.data, sizeof(rawOri));
+        if (rawOri == 0 || rawOri == 90 || rawOri == 180 || rawOri == 270) {
+            sensorOri = rawOri;
+        }
+    }
+    if (sensorOriOut) *sensorOriOut = sensorOri;
+
     g_metaUnlock(metaObj, rawMeta);
     return facing;
 }
@@ -176,6 +193,7 @@ struct ThreadConfigSlot {
     pid_t    tid;
     uint32_t depth;
     uint32_t facing;
+    int32_t  sensorOrientation;
     char     camId[16];
 };
 
@@ -183,10 +201,11 @@ constexpr size_t kMaxThreadSlots = 32;
 ThreadConfigSlot g_threadSlots[kMaxThreadSlots]{};
 uint32_t         g_threadAccess = 0;
 
-void push_thread_config(pid_t tid, uint32_t facing, const char* camId,
-                        uint32_t* prevFacing, char prevCamId[16])
+void push_thread_config(pid_t tid, uint32_t facing, int32_t sensorOrientation, const char* camId,
+                        uint32_t* prevFacing, int32_t* prevSensorOri, char prevCamId[16])
 {
     *prevFacing = kLensFacingUnknown;
+    *prevSensorOri = 90;
     prevCamId[0] = '\0';
     if (facing == kLensFacingUnknown) return;
 
@@ -202,17 +221,19 @@ void push_thread_config(pid_t tid, uint32_t facing, const char* camId,
 
     if (slot->depth > 0) {
         *prevFacing = slot->facing;
+        *prevSensorOri = slot->sensorOrientation;
         memcpy(prevCamId, slot->camId, sizeof(slot->camId));
     } else {
         slot->tid = tid;
     }
     slot->depth++;
     slot->facing = facing;
+    slot->sensorOrientation = sensorOrientation;
     strncpy(slot->camId, camId ? camId : "?", sizeof(slot->camId) - 1);
     slot->camId[sizeof(slot->camId) - 1] = '\0';
 }
 
-void pop_thread_config(pid_t tid, uint32_t prevFacing, const char prevCamId[16])
+void pop_thread_config(pid_t tid, uint32_t prevFacing, int32_t prevSensorOri, const char prevCamId[16])
 {
     RingWrite guard(&g_threadAccess);
     if (!guard) return;
@@ -222,10 +243,12 @@ void pop_thread_config(pid_t tid, uint32_t prevFacing, const char prevCamId[16])
             s.depth--;
             if (s.depth > 0) {
                 s.facing = prevFacing;
+                s.sensorOrientation = prevSensorOri;
                 memcpy(s.camId, prevCamId, sizeof(s.camId));
             } else {
                 s.tid = 0;
                 s.facing = kLensFacingUnknown;
+                s.sensorOrientation = 90;
                 s.camId[0] = '\0';
             }
             return;
@@ -233,13 +256,14 @@ void pop_thread_config(pid_t tid, uint32_t prevFacing, const char prevCamId[16])
     }
 }
 
-bool read_thread_config(pid_t tid, uint32_t* facingOut, char camIdOut[16])
+bool read_thread_config(pid_t tid, uint32_t* facingOut, int32_t* sensorOriOut, char camIdOut[16])
 {
     RingRead guard(&g_threadAccess);
     if (!guard) return false;
     for (const auto& s : g_threadSlots) {
         if (s.depth > 0 && s.tid == tid && s.facing != kLensFacingUnknown) {
             *facingOut = s.facing;
+            *sensorOriOut = s.sensorOrientation;
             memcpy(camIdOut, s.camId, sizeof(s.camId));
             return true;
         }
@@ -252,6 +276,7 @@ bool read_thread_config(pid_t tid, uint32_t* facingOut, char camIdOut[16])
 struct StreamFacingEntry {
     const void* stream;
     uint32_t    facing;
+    int32_t     sensorOrientation;
     uint64_t    updatedNs;
     char        camId[16];
 };
@@ -260,7 +285,8 @@ constexpr size_t kMaxStreams = 64;
 StreamFacingEntry g_streams[kMaxStreams]{};
 uint32_t          g_streamAccess = 0;
 
-void bind_stream_facing(const void* stream, uint32_t facing, const char* camId, const char* via)
+void bind_stream_facing(const void* stream, uint32_t facing, int32_t sensorOrientation,
+                        const char* camId, const char* via)
 {
     if (!stream || facing == kLensFacingUnknown) return;
 
@@ -280,9 +306,11 @@ void bind_stream_facing(const void* stream, uint32_t facing, const char* camId, 
                 if (e.updatedNs < slot->updatedNs) slot = &e;
             }
         }
-        isNewOrChanged = (slot->stream != stream || slot->facing != facing);
+        isNewOrChanged = (slot->stream != stream || slot->facing != facing ||
+                          slot->sensorOrientation != sensorOrientation);
         slot->stream = stream;
         slot->facing = facing;
+        slot->sensorOrientation = sensorOrientation;
         slot->updatedNs = mono_ns();
         strncpy(slot->camId, camId ? camId : "?", sizeof(slot->camId) - 1);
         slot->camId[sizeof(slot->camId) - 1] = '\0';
@@ -290,8 +318,8 @@ void bind_stream_facing(const void* stream, uint32_t facing, const char* camId, 
 
     if (isNewOrChanged) {
         shmsource_record_lens_detected(facing);
-        LOGI("lens: bound stream=%p -> cameraId=%s facing=%s (via %s)",
-             stream, camId ? camId : "?", lens_facing_name(facing), via);
+        LOGI("lens: bound stream=%p -> cameraId=%s facing=%s sensorOri=%d (via %s)",
+             stream, camId ? camId : "?", lens_facing_name(facing), sensorOrientation, via);
     }
 }
 
@@ -304,6 +332,7 @@ void unbind_stream(const void* stream)
         if (e.stream == stream) {
             e.stream = nullptr;
             e.facing = kLensFacingUnknown;
+            e.sensorOrientation = 90;
             e.updatedNs = 0;
             e.camId[0] = '\0';
             return;
@@ -311,13 +340,17 @@ void unbind_stream(const void* stream)
     }
 }
 
-uint32_t lookup_stream_facing(const void* stream)
+uint32_t lookup_stream_info(const void* stream, int32_t* sensorOriOut)
 {
+    if (sensorOriOut) *sensorOriOut = 90;
     if (!stream) return kLensFacingUnknown;
     RingRead guard(&g_streamAccess);
     if (!guard) return kLensFacingUnknown;
     for (const auto& e : g_streams) {
-        if (e.stream == stream) return e.facing;
+        if (e.stream == stream) {
+            if (sensorOriOut) *sensorOriOut = e.sensorOrientation;
+            return e.facing;
+        }
     }
     return kLensFacingUnknown;
 }
@@ -326,9 +359,10 @@ void bind_current_thread_stream(void* stream, const char* via)
 {
     if (!stream) return;
     uint32_t facing = kLensFacingUnknown;
+    int32_t sensorOri = 90;
     char camId[16]{};
-    if (read_thread_config(gettid(), &facing, camId)) {
-        bind_stream_facing(stream, facing, camId, via);
+    if (read_thread_config(gettid(), &facing, &sensorOri, camId)) {
+        bind_stream_facing(stream, facing, sensorOri, camId, via);
     }
 }
 
@@ -358,16 +392,18 @@ int32_t lens_filter_on_configure_streams(void* device, int32_t opMode, const voi
 {
     uint32_t facing = kLensFacingUnknown;
     uint32_t prevFacing = kLensFacingUnknown;
+    int32_t sensorOri = 90;
+    int32_t prevSensorOri = 90;
     char camId[16]{};
     char prevCamId[16]{};
     const pid_t tid = gettid();
 
     if (active && device) {
-        facing = query_device_facing(device, camId, sizeof(camId));
+        facing = query_device_facing(device, camId, sizeof(camId), &sensorOri);
         if (facing != kLensFacingUnknown) {
-            LOGI("lens: configureStreamsLocked dev=%p cameraId=%s facing=%s",
-                 device, camId, lens_facing_name(facing));
-            push_thread_config(tid, facing, camId, &prevFacing, prevCamId);
+            LOGI("lens: configureStreamsLocked dev=%p cameraId=%s facing=%s sensorOri=%d",
+                 device, camId, lens_facing_name(facing), sensorOri);
+            push_thread_config(tid, facing, sensorOri, camId, &prevFacing, &prevSensorOri, prevCamId);
         }
     }
 
@@ -376,7 +412,7 @@ int32_t lens_filter_on_configure_streams(void* device, int32_t opMode, const voi
         : 0;
 
     if (facing != kLensFacingUnknown) {
-        pop_thread_config(tid, prevFacing, prevCamId);
+        pop_thread_config(tid, prevFacing, prevSensorOri, prevCamId);
     }
     return rc;
 }
@@ -584,10 +620,13 @@ uint32_t lens_filter_hook_count()
     return n;
 }
 
-bool lens_filter_allows(const void* stream, uint32_t filterMode, uint32_t* outFacing)
+bool lens_filter_allows(const void* stream, uint32_t filterMode, uint32_t* outFacing,
+                        int32_t* outSensorOrientation)
 {
-    const uint32_t facing = lookup_stream_facing(stream);
+    int32_t sensorOri = 90;
+    const uint32_t facing = lookup_stream_info(stream, &sensorOri);
     if (outFacing) *outFacing = facing;
+    if (outSensorOrientation) *outSensorOrientation = sensorOri;
 
     if (filterMode == kLensFilterAll) return true;
     if (filterMode == kLensFilterFront) return facing == kLensFacingFront;

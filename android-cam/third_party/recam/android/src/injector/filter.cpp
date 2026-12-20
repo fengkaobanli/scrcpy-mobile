@@ -9,6 +9,7 @@
 #include <unistd.h>
 
 #include <cstdio>
+#include <cstdlib>
 
 #include "target.hpp"
 #include "../common/control.hpp"
@@ -155,6 +156,50 @@ int recam::cli::enable(int argc, char** argv)
         }
     }
     printf("{\"ok\": true, \"substitute_enabled\": %s}\n", enabled ? "true" : "false");
+    return 0;
+}
+
+int recam::cli::transform(int argc, char** argv)
+{
+    if (geteuid() != 0) {
+        fprintf(stderr, "Must run as root.\n");
+        return 1;
+    }
+    if (argc != 3) {
+        fprintf(stderr, "Usage: recam transform <-1|0|90|180|270> <0|1>\n");
+        return 2;
+    }
+
+    int32_t rot = -1;
+    if (!strcmp(argv[1], "auto") || !strcmp(argv[1], "-1")) {
+        rot = -1;
+    } else {
+        char* end = nullptr;
+        const long v = strtol(argv[1], &end, 10);
+        if (!end || *end != '\0' || (v != 0 && v != 90 && v != 180 && v != 270)) {
+            fprintf(stderr, "Invalid rotation: %s (expected -1, 0, 90, 180, or 270)\n", argv[1]);
+            return 2;
+        }
+        rot = static_cast<int32_t>(v);
+    }
+
+    uint32_t mirror = 0;
+    if (!strcmp(argv[2], "1") || !strcmp(argv[2], "true") || !strcmp(argv[2], "on")) {
+        mirror = 1;
+    } else if (!strcmp(argv[2], "0") || !strcmp(argv[2], "false") || !strcmp(argv[2], "off")) {
+        mirror = 0;
+    } else {
+        fprintf(stderr, "Invalid mirror value: %s (expected 0 or 1)\n", argv[2]);
+        return 2;
+    }
+
+    MappedHeader mapped;
+    if (!open_shm_header(&mapped)) return 1;
+
+    __atomic_store_n(&mapped.header->rotationOverride, rot, __ATOMIC_RELEASE);
+    __atomic_store_n(&mapped.header->mirrorHorizontal, mirror, __ATOMIC_RELEASE);
+    printf("{\"ok\": true, \"rotation_override\": %d, \"mirror_horizontal\": %s}\n",
+           rot, mirror ? "true" : "false");
     return 0;
 }
 

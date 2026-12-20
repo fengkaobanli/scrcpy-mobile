@@ -11,6 +11,7 @@ static void usage(FILE* out)
           "  feed [OPTIONS] [FILE]     Feed video, live H.264, or silent passthrough (--no-test-pattern)\n"
           "  filter <all|front|back>   Hot-switch camera lens takeover filter\n"
           "  enable <0|1>              Hot-toggle virtual camera substitution on/off\n"
+          "  transform <rot> <mirror>  Hot-set extra rotation (-1/0/90/180/270) & mirror (0/1)\n"
           "  clear                     Clear published frames for immediate physical camera passthrough\n"
           "  stop                      Remove the hook and restore the real camera\n"
           "  status                    Print device and payload state as JSON\n"
@@ -45,6 +46,10 @@ int main(int argc, char** argv)
 
     if (!strcmp(argv[1], "enable")) {
         return recam::cli::enable(argc - 1, argv + 1);
+    }
+
+    if (!strcmp(argv[1], "transform")) {
+        return recam::cli::transform(argc - 1, argv + 1);
     }
 
     struct Command { const char* name; int (*run)(); };

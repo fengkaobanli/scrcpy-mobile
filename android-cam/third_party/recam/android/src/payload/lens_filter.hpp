@@ -27,7 +27,8 @@ bool     lens_filter_remove();
 uint32_t lens_filter_hook_count();
 
 // Evaluates whether `stream` should be substituted under `filterMode` (kLensFilterAll/Front/Back).
-// Writes the detected facing (kLensFacing*) into *outFacing if non-null.
-bool lens_filter_allows(const void* stream, uint32_t filterMode, uint32_t* outFacing);
+// Writes the detected facing (kLensFacing*) and sensor orientation (0/90/180/270) if non-null.
+bool lens_filter_allows(const void* stream, uint32_t filterMode, uint32_t* outFacing,
+                        int32_t* outSensorOrientation = nullptr);
 
 }  // namespace recam

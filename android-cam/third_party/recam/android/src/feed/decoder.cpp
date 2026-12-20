@@ -93,6 +93,8 @@ struct VideoDecoder::Impl {
     uint32_t             streamCodec = 0;  // 0=none, 1=H.264, 2=JPEG
     bool                 sawJpeg = false;
     bool                 warnedJpeg = false;
+    uint32_t             senderRotQuarters = 0;
+    bool                 senderMirror = false;
     uint64_t             lastActivityNs = 0;
     int64_t              ptsUs   = 0;
     std::vector<uint8_t> au;               // slices of the picture being assembled
@@ -516,6 +518,8 @@ void VideoDecoder::pump_scam()
             break;
         }
         const uint8_t codec = hdr[5];
+        const uint8_t flags = hdr[6];
+        const uint8_t rotQ  = hdr[7] & 0x03u;
         const uint32_t payloadLen =
             (static_cast<uint32_t>(hdr[16]) << 24) |
             (static_cast<uint32_t>(hdr[17]) << 16) |
@@ -554,6 +558,8 @@ void VideoDecoder::pump_scam()
 
         d->streamCodec = 1;
         d->sawJpeg = false;
+        d->senderRotQuarters = rotQ;
+        d->senderMirror = (flags & 0x04u) != 0;
 
         // Parse all Annex-B NAL units in this SCAM packet.
         bool hasIdr = false;
@@ -913,6 +919,16 @@ bool VideoDecoder::next(SrcFrame* out)
 void VideoDecoder::release()
 {
     if (mImpl) mImpl->frameReady = false;
+}
+
+uint32_t VideoDecoder::sender_rotation_quarters() const
+{
+    return mImpl ? mImpl->senderRotQuarters : 0u;
+}
+
+bool VideoDecoder::sender_mirror() const
+{
+    return mImpl && mImpl->senderMirror;
 }
 
 }  // namespace recam

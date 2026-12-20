@@ -9,7 +9,7 @@ namespace recam {
 
 // "RECAMSHM" little-endian.
 static const uint64_t kShmMagic   = 0x4D48534D41434552ULL;
-static const uint32_t kShmVersion = 8;
+static const uint32_t kShmVersion = 9;
 
 // Lens takeover filter modes written into ShmHeader::lensFilter for hot-switching.
 static const uint32_t kLensFilterAll   = 0;
@@ -107,6 +107,12 @@ struct ShmHeader {
     volatile uint32_t streamHeight;
     volatile uint32_t streamFpsX10;     // FPS * 10
     char              clientIp[40];     // NUL-terminated remote IPv4/IPv6 string
+
+    // Hot-switchable orientation & mirror controls + SCAM sender metadata.
+    volatile int32_t  rotationOverride;       // -1 = auto (use senderRotationQuarters), else 0/90/180/270
+    volatile uint32_t mirrorHorizontal;       // 0/1 user horizontal mirror (XORed with senderMirror)
+    volatile uint32_t senderRotationQuarters; // 0..3 from SCAM v1 header byte 7
+    volatile uint32_t senderMirror;           // 0/1 from SCAM v1 header byte 6 bit 2
 };
 
 static_assert(sizeof(ShmHeader) <= kShmArenaBase, "header exceeds reserved page");

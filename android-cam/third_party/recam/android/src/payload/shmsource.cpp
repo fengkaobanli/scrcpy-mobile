@@ -101,7 +101,25 @@ private:
                              static_cast<uint64_t>(frame.slot) * l->bufBytes;
         if (off + l->bufBytes > g_size) return false;
 
-        if (!blit_i420(g_base + off, l->width, l->height, t)) return false;
+        // Compute exact sensor-aligned rotation + horizontal mirror in camera buffer coordinates.
+        // Baseline incoming frames match standard back-camera sensorOrientation = 90 deg CW.
+        const int32_t rotOv = __atomic_load_n(&h->rotationOverride, __ATOMIC_ACQUIRE);
+        const uint32_t senderRotQ = __atomic_load_n(&h->senderRotationQuarters, __ATOMIC_ACQUIRE) & 3u;
+        const int32_t extraRotDeg = (rotOv < 0)
+            ? static_cast<int32_t>(senderRotQ * 90u)
+            : (((rotOv % 360) + 360) % 360);
+        const int32_t sensorOri = (((t.sensorOrientation % 360) + 360) % 360);
+        const int32_t totalRotDeg = (((extraRotDeg + 90 - sensorOri) % 360) + 360) % 360;
+        const int rotQuarters = (totalRotDeg / 90) & 3;
+
+        const bool userMirror = __atomic_load_n(&h->mirrorHorizontal, __ATOMIC_ACQUIRE) != 0;
+        const bool senderMirror = __atomic_load_n(&h->senderMirror, __ATOMIC_ACQUIRE) != 0;
+        const bool mirrorScreenH = userMirror ^ senderMirror;
+        const bool flipY = mirrorScreenH && (sensorOri == 90 || sensorOri == 270);
+        const bool flipX = mirrorScreenH && (sensorOri == 0 || sensorOri == 180);
+
+        if (!blit_i420_transformed(g_base + off, l->width, l->height, t, rotQuarters, flipX, flipY))
+            return false;
         __atomic_add_fetch(&h->consumed, 1, __ATOMIC_RELAXED);
         return true;
     }
@@ -147,6 +165,10 @@ bool shmsource_create(int* fdOut, uint64_t* sizeOut)
     h->lensFilter        = kLensFilterAll;
     h->allowColorbars    = 0;
     h->substituteEnabled = 1;
+    h->rotationOverride  = -1;
+    h->mirrorHorizontal  = 0;
+    h->senderRotationQuarters = 0;
+    h->senderMirror      = 0;
 
     // Assigned once here; the feeder never moves a lane, so a reader cannot be torn.
     for (uint32_t i = 0; i < kShmLanes; i++)

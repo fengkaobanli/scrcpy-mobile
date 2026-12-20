@@ -96,6 +96,8 @@ class RemoteCamForegroundService : Service() {
     private var activeEngine = VirtualCamEngine.SYSTEM_RECAM
     private var lastObservedEnabled: Boolean = true
     private var lastObservedLensFilter: LensFilterMode = LensFilterMode.ALL
+    private var lastObservedRotation: Int = VirtualCamConfig.ROTATION_AUTO
+    private var lastObservedMirror: Boolean = false
 
     private val frameListener: () -> Unit = {
         maybeHandleConfigChange()
@@ -111,6 +113,8 @@ class RemoteCamForegroundService : Service() {
         val cfg = ServiceStateBus.loadConfig(this)
         lastObservedEnabled = cfg.enabled
         lastObservedLensFilter = cfg.lensFilter
+        lastObservedRotation = cfg.rotationOverrideDegrees
+        lastObservedMirror = cfg.mirrorHorizontal
         ServiceStateBus.frameStore.addListener(frameListener)
     }
 
@@ -146,6 +150,8 @@ class RemoteCamForegroundService : Service() {
         activeEngine = cfg.engine
         lastObservedEnabled = cfg.enabled
         lastObservedLensFilter = cfg.lensFilter
+        lastObservedRotation = cfg.rotationOverrideDegrees
+        lastObservedMirror = cfg.mirrorHorizontal
         serviceRunning.set(true)
 
         startForegroundWithNotification(buildNotification(buildCurrentSnapshot()))
@@ -161,12 +167,16 @@ class RemoteCamForegroundService : Service() {
             val port = currentPort
             val initialFilter = cfg.lensFilter
             val initialEnabled = cfg.enabled
+            val initialRotation = cfg.rotationOverrideDegrees
+            val initialMirror = cfg.mirrorHorizontal
             engineExecutor.execute {
                 val st = RecamEngineManager.startEngine(
                     context = appCtx,
                     listenPort = port,
                     initialFilter = initialFilter,
                     initialEnabled = initialEnabled,
+                    initialRotationDegrees = initialRotation,
+                    initialMirrorHorizontal = initialMirror,
                     forceRestart = forceRestartRecam,
                 )
                 recamStatusRef.set(st)
@@ -267,10 +277,18 @@ class RemoteCamForegroundService : Service() {
 
         val prevEnabled = lastObservedEnabled
         val prevFilter = lastObservedLensFilter
-        if (cfg.enabled == prevEnabled && cfg.lensFilter == prevFilter) return
+        val prevRot = lastObservedRotation
+        val prevMirror = lastObservedMirror
+        if (cfg.enabled == prevEnabled &&
+            cfg.lensFilter == prevFilter &&
+            cfg.rotationOverrideDegrees == prevRot &&
+            cfg.mirrorHorizontal == prevMirror
+        ) return
 
         lastObservedEnabled = cfg.enabled
         lastObservedLensFilter = cfg.lensFilter
+        lastObservedRotation = cfg.rotationOverrideDegrees
+        lastObservedMirror = cfg.mirrorHorizontal
 
         if (activeEngine == VirtualCamEngine.SYSTEM_RECAM) {
             if (cfg.enabled != prevEnabled) {
@@ -288,6 +306,15 @@ class RemoteCamForegroundService : Service() {
                 val newFilter = cfg.lensFilter
                 engineExecutor.execute {
                     RecamEngineManager.applyLensFilter(newFilter)
+                    recamStatusRef.set(RecamEngineManager.queryStatus())
+                    refreshStatusAndNotification()
+                }
+            }
+            if (cfg.rotationOverrideDegrees != prevRot || cfg.mirrorHorizontal != prevMirror) {
+                val newRot = cfg.rotationOverrideDegrees
+                val newMirror = cfg.mirrorHorizontal
+                engineExecutor.execute {
+                    RecamEngineManager.applyTransform(newRot, newMirror)
                     recamStatusRef.set(RecamEngineManager.queryStatus())
                     refreshStatusAndNotification()
                 }

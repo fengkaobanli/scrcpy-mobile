@@ -466,6 +466,8 @@ static Outcome attach_and_feed()
         __atomic_store_n(&h->streamHeight, g_streamLive ? static_cast<uint32_t>(g_stream.height()) : 0u, __ATOMIC_RELEASE);
         __atomic_store_n(&h->streamFpsX10, streamActiveNow ? currentFpsX10 : 0u, __ATOMIC_RELEASE);
         __atomic_store_n(&h->jpegWarning, (g_streamLive && g_stream.saw_jpeg()) ? 1u : 0u, __ATOMIC_RELEASE);
+        __atomic_store_n(&h->senderRotationQuarters, g_streamLive ? g_stream.sender_rotation_quarters() : 0u, __ATOMIC_RELEASE);
+        __atomic_store_n(&h->senderMirror, (g_streamLive && g_stream.sender_mirror()) ? 1u : 0u, __ATOMIC_RELEASE);
         if (!g_streamLive) h->clientIp[0] = '\0';
 
         // A live stream with no new output leaves the last publication intact.

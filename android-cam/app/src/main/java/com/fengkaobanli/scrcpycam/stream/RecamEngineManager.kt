@@ -100,6 +100,8 @@ object RecamEngineManager {
         listenPort: Int,
         initialFilter: LensFilterMode,
         initialEnabled: Boolean = true,
+        initialRotationDegrees: Int = VirtualCamConfig.ROTATION_AUTO,
+        initialMirrorHorizontal: Boolean = false,
         forceRestart: Boolean = false,
     ): RecamRuntimeStatus {
         synchronized(lifecycleLock) {
@@ -128,6 +130,7 @@ object RecamEngineManager {
                 ) {
                     applyLensFilter(initialFilter)
                     setSubstituteEnabled(initialEnabled)
+                    applyTransform(initialRotationDegrees, initialMirrorHorizontal)
                     val synced = queryStatusInternal(rootKnown = true)
                     Log.i(
                         TAG,
@@ -152,9 +155,10 @@ object RecamEngineManager {
                 }
             }
 
-            // Apply initial lens filter and master switch immediately on the shared ring.
+            // Apply initial lens filter, master switch, and rotation/mirror immediately on the shared ring.
             runSu("'$REMOTE_BIN' filter ${initialFilter.wireValue}", timeoutMs = 4000L)
             runSu("'$REMOTE_BIN' enable ${if (initialEnabled) 1 else 0}", timeoutMs = 4000L)
+            applyTransform(initialRotationDegrees, initialMirrorHorizontal)
 
             // Launch feeder in silent passthrough mode (--no-test-pattern) listening directly on SCAM port.
             val started = startFeederProcessLocked(listenPort, initialFilter)
@@ -200,6 +204,25 @@ object RecamEngineManager {
             return true
         }
         Log.w(TAG, "recam enable $flag failed rc=${r.exitCode} err=${r.stderr}")
+        return false
+    }
+
+    /**
+     * Hot-updates extra rotation override (-1=auto, 0/90/180/270) and horizontal mirror (0/1).
+     */
+    fun applyTransform(rotationOverrideDegrees: Int, mirrorHorizontal: Boolean): Boolean {
+        val rotArg = if (rotationOverrideDegrees == VirtualCamConfig.ROTATION_AUTO) {
+            "-1"
+        } else {
+            YuvConverter.normalizeRotationDegrees(rotationOverrideDegrees).toString()
+        }
+        val mirrorArg = if (mirrorHorizontal) "1" else "0"
+        val r = runSu("'$REMOTE_BIN' transform $rotArg $mirrorArg", timeoutMs = 3000L)
+        if (r.exitCode == 0) {
+            Log.i(TAG, "Hot-switched ReCam transform -> rot=$rotArg mirror=$mirrorArg")
+            return true
+        }
+        Log.w(TAG, "recam transform $rotArg $mirrorArg failed rc=${r.exitCode} err=${r.stderr}")
         return false
     }
 
