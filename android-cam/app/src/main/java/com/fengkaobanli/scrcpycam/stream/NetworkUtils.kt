@@ -45,12 +45,12 @@ object NetworkUtils {
             lower.startsWith("easytier") || lower.startsWith("ppp")
         val isCgnat = isCgnat100Range(ip)
         return when {
-            isVpnName || isCgnat -> "VPN / EasyTier" to 1
+            isVpnName || isCgnat -> "EasyTier / VPN" to 1
             lower.startsWith("wlan") || lower.startsWith("wifi") -> "Wi-Fi" to 2
-            lower.startsWith("eth") || lower.startsWith("en") -> "Ethernet" to 3
-            ip.startsWith("10.") -> "VPN / Private" to 2
-            ip.startsWith("192.168.") -> "LAN / Wi-Fi" to 3
-            else -> ifName.ifEmpty { "Network" } to 4
+            lower.startsWith("eth") || lower.startsWith("en") -> "有线网络" to 3
+            ip.startsWith("10.") -> "VPN / 内网" to 2
+            ip.startsWith("192.168.") -> "局域网 / Wi-Fi" to 3
+            else -> ifName.ifEmpty { "其他网络" } to 4
         }
     }
 

@@ -24,6 +24,7 @@ import com.fengkaobanli.scrcpycam.stream.ServiceStateBus
 import com.fengkaobanli.scrcpycam.stream.StreamStatusSnapshot
 import com.fengkaobanli.scrcpycam.stream.VirtualCamConfig
 import com.google.android.material.button.MaterialButton
+import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import kotlinx.coroutines.launch
 
 class MainActivity : AppCompatActivity() {
@@ -142,8 +143,10 @@ class MainActivity : AppCompatActivity() {
             refreshLocalEndpoints()
             if (changed && serviceRunning) {
                 RemoteCamForegroundService.restart(this)
+                Toast.makeText(this, getString(R.string.port_restarted_toast, parsed), Toast.LENGTH_SHORT).show()
+            } else {
+                Toast.makeText(this, getString(R.string.port_applied_toast, parsed), Toast.LENGTH_SHORT).show()
             }
-            Toast.makeText(this, "Listen port set to $parsed", Toast.LENGTH_SHORT).show()
         }
     }
 
@@ -154,7 +157,16 @@ class MainActivity : AppCompatActivity() {
                 Manifest.permission.POST_NOTIFICATIONS,
             ) == PackageManager.PERMISSION_GRANTED
             if (!granted) {
-                requestNotifPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
+                MaterialAlertDialogBuilder(this)
+                    .setTitle(R.string.notif_permission_title)
+                    .setMessage(R.string.notif_permission_message)
+                    .setPositiveButton(R.string.notif_permission_allow) { _, _ ->
+                        requestNotifPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
+                    }
+                    .setNegativeButton(R.string.notif_permission_later) { _, _ ->
+                        RemoteCamForegroundService.start(this)
+                    }
+                    .show()
                 return
             }
         }
@@ -189,6 +201,12 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private fun localizedCodecName(rawCodecName: String): String = when (rawCodecName) {
+        "CONNECTED" -> getString(R.string.codec_connected)
+        "NONE" -> getString(R.string.codec_none)
+        else -> rawCodecName
+    }
+
     private fun renderStatus(snap: StreamStatusSnapshot) {
         serviceRunning = snap.serviceRunning
         if (!snap.serviceRunning) {
@@ -202,19 +220,34 @@ class MainActivity : AppCompatActivity() {
 
         binding.btnToggleService.text = getString(R.string.btn_stop_service)
         if (snap.streamActive) {
+            val codecLabel = localizedCodecName(snap.codecName)
             binding.tvServiceStatus.text = getString(
                 R.string.status_service_streaming,
                 snap.clientAddress ?: "iPhone",
             )
-            val metricsText = "${snap.codecName} • ${snap.width}x${snap.height} • ${"%.1f".format(snap.fps)} FPS"
+            val metricsText = getString(
+                R.string.stream_metrics_format,
+                codecLabel,
+                snap.width,
+                snap.height,
+                snap.fps,
+            )
             binding.tvStreamMetrics.text = metricsText
             binding.tvStreamMetrics.visibility = View.VISIBLE
 
-            binding.tvCodecBadge.text = snap.codecName
+            binding.tvCodecBadge.text = codecLabel
             binding.tvCodecBadge.visibility = View.VISIBLE
 
             binding.tvPreviewOverlay.text = metricsText
             binding.tvPreviewOverlay.visibility = View.VISIBLE
+        } else if (snap.clientConnected && !snap.config.enabled) {
+            binding.tvServiceStatus.text = getString(
+                R.string.status_service_bypassed,
+                snap.clientAddress ?: "iPhone",
+            )
+            binding.tvStreamMetrics.visibility = View.GONE
+            binding.tvCodecBadge.visibility = View.GONE
+            binding.tvPreviewOverlay.visibility = View.GONE
         } else {
             binding.tvServiceStatus.text = getString(R.string.status_service_waiting, snap.listenPort)
             binding.tvStreamMetrics.visibility = View.GONE
@@ -246,7 +279,7 @@ class MainActivity : AppCompatActivity() {
             row.findViewById<TextView>(R.id.tvEndpointLabel).text = "${ep.label} (${ep.interfaceName})"
             row.findViewById<MaterialButton>(R.id.btnCopyEndpoint).setOnClickListener {
                 val cm = getSystemService(ClipboardManager::class.java)
-                cm?.setPrimaryClip(ClipData.newPlainText("ScrcpyCam Endpoint", addrStr))
+                cm?.setPrimaryClip(ClipData.newPlainText(getString(R.string.clipboard_label_endpoint), addrStr))
                 Toast.makeText(this, getString(R.string.copied_toast, addrStr), Toast.LENGTH_SHORT).show()
             }
             container.addView(row)

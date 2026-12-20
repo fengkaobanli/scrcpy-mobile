@@ -280,15 +280,34 @@ class RemoteCamForegroundService : Service() {
             .joinToString(" | ") { "${it.ipAddress}:$currentPort" }
             .ifEmpty { "0.0.0.0:$currentPort" }
 
-        val title = if (snap.streamActive) {
-            "Streaming ${snap.codecName} • ${"%.1f".format(snap.fps)} FPS (${snap.width}x${snap.height})"
-        } else {
-            "Scrcpy Cam Receiver Ready ($ips)"
+        val codecLabel = when (snap.codecName) {
+            "CONNECTED" -> getString(R.string.codec_connected)
+            "NONE" -> getString(R.string.codec_none)
+            else -> snap.codecName
         }
-        val text = if (snap.streamActive) {
-            "From ${snap.clientAddress ?: "iPhone"} • $ips"
+
+        val title = if (snap.streamActive) {
+            getString(
+                R.string.notif_title_streaming,
+                codecLabel,
+                snap.fps,
+                snap.width,
+                snap.height,
+            )
         } else {
-            "Waiting for iOS Scrcpy Remote • Physical camera bypassed"
+            getString(R.string.notif_title_ready, ips)
+        }
+        val text = when {
+            snap.streamActive -> getString(
+                R.string.notif_text_streaming,
+                snap.clientAddress ?: "iPhone",
+                ips,
+            )
+            snap.clientConnected && !snap.config.enabled -> getString(
+                R.string.notif_text_bypassed,
+                snap.clientAddress ?: "iPhone",
+            )
+            else -> getString(R.string.notif_text_waiting)
         }
 
         return NotificationCompat.Builder(this, CHANNEL_ID)

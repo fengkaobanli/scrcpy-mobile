@@ -1,42 +1,63 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="app_name">Scrcpy Cam</string>
-    <string name="xposed_description">Receives live camera stream from iOS Scrcpy Remote (SCAM v1) and injects it into Camera1/Camera2/CameraX apps with transparent physical-camera bypass when idle.</string>
+    <string name="app_name">Scrcpy 远程相机</string>
+    <string name="xposed_description">接收 iPhone 端 Scrcpy Remote 推送的实时相机视频流，并注入到 Camera1 / Camera2 / CameraX 应用（支持扫码预览与拍照）；空闲时自动透明直通本机物理相机。</string>
 
-    <string name="status_module_active">LSPosed Active</string>
-    <string name="status_module_inactive">LSPosed Inactive (enable module in LSPosed Manager)</string>
-    <string name="status_service_stopped">Receiver Stopped</string>
-    <string name="status_service_waiting">Listening on port %1$d — Waiting for iPhone</string>
-    <string name="status_service_streaming">Streaming from %1$s</string>
+    <string name="status_module_active">LSPosed 模块已激活</string>
+    <string name="status_module_inactive">LSPosed 模块未激活（请在 LSPosed 管理器中启用本模块并勾选目标应用）</string>
+    <string name="status_service_stopped">接收服务未启动</string>
+    <string name="status_service_waiting">正在监听端口 %1$d · 等待 iPhone 连接（空闲旁路）</string>
+    <string name="status_service_streaming">正在接收推流（来自 %1$s）</string>
+    <string name="status_service_bypassed">已连接 %1$s · 虚拟相机总开关已关闭（直通物理相机）</string>
 
-    <string name="btn_start_service">Start Receiver Service</string>
-    <string name="btn_stop_service">Stop Receiver Service</string>
-    <string name="btn_copy">Copy</string>
-    <string name="btn_apply_port">Apply</string>
-    <string name="btn_refresh_ips">Refresh</string>
+    <string name="btn_start_service">启动接收服务</string>
+    <string name="btn_stop_service">停止接收服务</string>
+    <string name="btn_copy">复制</string>
+    <string name="btn_apply_port">应用</string>
+    <string name="btn_refresh_ips">刷新</string>
 
-    <string name="section_connection">Receiver Addresses (Connect iPhone here)</string>
-    <string name="section_preview">Live Preview</string>
-    <string name="section_settings">Virtual Camera Settings</string>
+    <string name="section_connection">本机接收地址（在 iPhone 端填写以下地址）</string>
+    <string name="section_preview">实时预览</string>
+    <string name="section_settings">虚拟相机设置</string>
+    <string name="section_usage">使用说明</string>
 
-    <string name="preview_placeholder">No active iPhone stream\nStart receiver and push from iOS Scrcpy Remote</string>
-    <string name="label_virtual_cam_enabled">Enable Virtual Camera Takeover</string>
-    <string name="desc_virtual_cam_enabled">Turn off to force bypass and restore physical camera immediately</string>
-    <string name="label_listen_port">TCP Listen Port</string>
-    <string name="label_rotation_override">Rotation Override</string>
-    <string name="label_mirror_horizontal">Mirror Horizontal</string>
+    <string name="preview_placeholder">暂无 iPhone 视频流\n请先启动接收服务，并在 iPhone 端 Scrcpy Remote 开始推流</string>
+    <string name="label_virtual_cam_enabled">启用虚拟相机接管</string>
+    <string name="desc_virtual_cam_enabled">关闭后强制透明放行，所有目标应用立即恢复使用本机物理相机</string>
+    <string name="label_listen_port">TCP 监听端口</string>
+    <string name="label_rotation_override">额外旋转角度</string>
+    <string name="label_mirror_horizontal">水平镜像翻转</string>
 
-    <string name="rot_auto">Auto</string>
+    <string name="rot_auto">自动</string>
     <string name="rot_0">0°</string>
     <string name="rot_90">90°</string>
     <string name="rot_180">180°</string>
     <string name="rot_270">270°</string>
 
-    <string name="copied_toast">Copied %1$s</string>
-    <string name="invalid_port_toast">Port must be between 1024 and 65535</string>
-    <string name="no_ip_detected">No active IPv4 network interface detected</string>
+    <string name="copied_toast">已复制 %1$s</string>
+    <string name="invalid_port_toast">端口号必须在 1024 到 65535 之间</string>
+    <string name="port_applied_toast">监听端口已设置为 %1$d</string>
+    <string name="port_restarted_toast">监听端口已更新为 %1$d，正在重启接收服务</string>
+    <string name="no_ip_detected">未检测到可用的 IPv4 网络接口，请检查 Wi-Fi 或 EasyTier 连接</string>
+    <string name="clipboard_label_endpoint">Scrcpy 远程相机地址</string>
 
-    <string name="notif_channel_name">Remote Camera Receiver</string>
-    <string name="notif_channel_desc">Keeps TCP stream receiver and local LSPosed frame relay running</string>
-    <string name="notif_action_stop">Stop</string>
+    <string name="codec_connected">已连接</string>
+    <string name="codec_none">无</string>
+    <string name="stream_metrics_format">%1$s · %2$dx%3$d · %4$.1f FPS</string>
+
+    <string name="notif_channel_name">远程相机接收服务</string>
+    <string name="notif_channel_desc">保持后台 TCP 视频流接收与本地 LSPosed 帧中继稳定运行</string>
+    <string name="notif_action_stop">停止</string>
+    <string name="notif_title_streaming">正在推流 %1$s · %2$.1f FPS (%3$dx%4$d)</string>
+    <string name="notif_title_ready">远程相机已就绪 (%1$s)</string>
+    <string name="notif_text_streaming">来源 %1$s · %2$s</string>
+    <string name="notif_text_waiting">等待 iPhone 推流 · 空闲时透明直通物理相机</string>
+    <string name="notif_text_bypassed">已连接 %1$s · 虚拟相机已关闭（直通物理相机）</string>
+
+    <string name="notif_permission_title">开启通知权限</string>
+    <string name="notif_permission_message">授予通知权限后，可在通知栏实时查看本机 IP、连接状态与帧率，并支持随时一键停止服务。</string>
+    <string name="notif_permission_allow">去授权</string>
+    <string name="notif_permission_later">暂不开启</string>
+
+    <string name="usage_guide">1. 在 LSPosed 管理器中启用「Scrcpy 远程相机」，勾选本应用（用于激活状态自检）及目标应用（如微信、支付宝、相机），然后强行停止目标应用。\n2. 点击上方「启动接收服务」，复制本机 IP:端口 地址（优先使用 EasyTier 或同一 Wi-Fi）。\n3. 在 iPhone 端 Scrcpy Remote 填入该地址并开始推流，本页实时预览区将立刻显示画面。\n4. 停止推流或关闭「启用虚拟相机接管」开关后，目标应用会自动透明恢复物理相机。</string>
 </resources>
