@@ -67,7 +67,7 @@ class LoopbackRelayServer(
     }
 
     fun stop() {
-        if (!running.compareAndSet(false, true) && !running.getAndSet(false)) return
+        if (!running.getAndSet(false)) return
         frameStore.removeListener(storeListener)
         synchronized(frameSignal) {
             frameSignal.notifyAll()

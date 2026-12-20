@@ -265,6 +265,7 @@ object Camera2Hook {
         }
     }
 
+    private val installed = AtomicBoolean(false)
     private val trackedReaders = Collections.synchronizedMap(WeakHashMap<Surface, TrackedImageReader>())
     private val activeDeviceSessions = Collections.synchronizedMap(WeakHashMap<CameraDevice, Camera2SessionState>())
     private val captureSessionOwners = Collections.synchronizedMap(WeakHashMap<CameraCaptureSession, Camera2SessionState>())
@@ -277,6 +278,7 @@ object Camera2Hook {
     }
 
     fun install(classLoader: ClassLoader) {
+        if (!installed.compareAndSet(false, true)) return
         hookImageReaderTracking(classLoader)
         hookCameraDeviceSessions(classLoader)
         hookCaptureRequestBuilder(classLoader)
@@ -386,6 +388,7 @@ object Camera2Hook {
                                         return
                                     }
                                     val realSurfaces = extractSurfacesFromOutputConfigs(firstArg.outputConfigurations)
+                                    if (realSurfaces.isEmpty()) return
                                     val session = createHijackedSession(device, realSurfaces)
                                     val dummyCfg = OutputConfiguration(session.dummySurface)
                                     val newSessionCfg = SessionConfiguration(
@@ -433,6 +436,7 @@ object Camera2Hook {
                                 return
                             }
                             val realSurfaces = extractSurfacesFromOutputConfigs(configs)
+                            if (realSurfaces.isEmpty()) return
                             val session = createHijackedSession(device, realSurfaces)
                             param.args[0] = listOf(OutputConfiguration(session.dummySurface))
                             session.startPump()

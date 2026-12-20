@@ -57,6 +57,7 @@ object Camera1Hook {
         }
     }
 
+    private val installed = AtomicBoolean(false)
     private val states = Collections.synchronizedMap(WeakHashMap<Camera, Camera1State>())
     private val internalBypass = ThreadLocal.withInitial { false }
 
@@ -65,6 +66,7 @@ object Camera1Hook {
     }
 
     fun install(classLoader: ClassLoader) {
+        if (!installed.compareAndSet(false, true)) return
         HookLogger.safeHook("Camera1.install") {
             val cameraClass = XposedHelpers.findClass("android.hardware.Camera", classLoader)
 
