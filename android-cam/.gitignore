@@ -8,3 +8,5 @@
 /captures
 .externalNativeBuild
 .cxx
+/third_party/recam/android/obj
+/third_party/recam/android/libs

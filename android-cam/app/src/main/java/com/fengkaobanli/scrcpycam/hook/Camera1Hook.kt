@@ -31,6 +31,7 @@ object Camera1Hook {
         @Volatile var previewCallback: Camera.PreviewCallback? = null
         @Volatile var callbackWithBuffer: Boolean = false
         @Volatile var oneShotCallback: Boolean = false
+        @Volatile var isFrontCamera: Boolean? = null
         val callbackBuffers = ConcurrentLinkedQueue<ByteArray>()
 
         val hijacked = AtomicBoolean(false)
@@ -69,6 +70,36 @@ object Camera1Hook {
         if (!installed.compareAndSet(false, true)) return
         HookLogger.safeHook("Camera1.install") {
             val cameraClass = XposedHelpers.findClass("android.hardware.Camera", classLoader)
+
+            // Track opened camera lens facing via Camera.getCameraInfo
+            XposedHelpers.findAndHookMethod(
+                cameraClass,
+                "open",
+                Int::class.javaPrimitiveType,
+                object : XC_MethodHook() {
+                    override fun afterHookedMethod(param: MethodHookParam) {
+                        HookLogger.safeHook("Camera1.open(id)") {
+                            val camera = param.result as? Camera ?: return
+                            val cameraId = param.args[0] as? Int ?: return
+                            stateFor(camera).isFrontCamera = resolveFacingForCameraId(cameraId)
+                        }
+                    }
+                },
+            )
+
+            XposedHelpers.findAndHookMethod(
+                cameraClass,
+                "open",
+                object : XC_MethodHook() {
+                    override fun afterHookedMethod(param: MethodHookParam) {
+                        HookLogger.safeHook("Camera1.open()") {
+                            val camera = param.result as? Camera ?: return
+                            // Camera.open() opens the first back-facing camera per Android API spec.
+                            stateFor(camera).isFrontCamera = false
+                        }
+                    }
+                },
+            )
 
             // setPreviewTexture
             XposedHelpers.findAndHookMethod(
@@ -150,7 +181,7 @@ object Camera1Hook {
                         HookLogger.safeHook("Camera1.startPreview") {
                             val camera = param.thisObject as? Camera ?: return
                             val stState = stateFor(camera)
-                            if (!RemoteFrameProvider.isRemoteStreamActiveQuick()) {
+                            if (!RemoteFrameProvider.isRemoteStreamActiveQuick(stState.isFrontCamera)) {
                                 // Transparent bypass: keep physical camera untouched
                                 if (stState.hijacked.get()) {
                                     stState.stopAndCleanup()
@@ -272,16 +303,18 @@ object Camera1Hook {
         state.pumpThread = Thread({
             while (state.pumpRunning.get()) {
                 try {
-                    val surface = targetSurface ?: resolvePreviewSurface(state)
-                    if (surface != null && surface.isValid) {
-                        RemoteFrameProvider.drawLatestFrameToSurface(surface)
-                    }
+                    if (RemoteFrameProvider.isLensAllowed(state.isFrontCamera)) {
+                        val surface = targetSurface ?: resolvePreviewSurface(state)
+                        if (surface != null && surface.isValid) {
+                            RemoteFrameProvider.drawLatestFrameToSurface(surface)
+                        }
 
-                    val cb = state.previewCallback
-                    if (cb != null && RemoteFrameProvider.isStreamCurrentlyActive) {
-                        val nv21 = RemoteFrameProvider.getLatestNv21ForSize(previewW, previewH)
-                        if (nv21 != null) {
-                            deliverNv21Callback(camera, state, cb, nv21)
+                        val cb = state.previewCallback
+                        if (cb != null && RemoteFrameProvider.isStreamCurrentlyActive) {
+                            val nv21 = RemoteFrameProvider.getLatestNv21ForSize(previewW, previewH)
+                            if (nv21 != null) {
+                                deliverNv21Callback(camera, state, cb, nv21)
+                            }
                         }
                     }
                 } catch (t: Throwable) {
@@ -336,6 +369,16 @@ object Camera1Hook {
         val st = state.previewTexture ?: return null
         return try {
             Surface(st).also { state.ownedSurface = it }
+        } catch (_: Throwable) {
+            null
+        }
+    }
+
+    private fun resolveFacingForCameraId(cameraId: Int): Boolean? {
+        return try {
+            val info = Camera.CameraInfo()
+            Camera.getCameraInfo(cameraId, info)
+            info.facing == Camera.CameraInfo.CAMERA_FACING_FRONT
         } catch (_: Throwable) {
             null
         }

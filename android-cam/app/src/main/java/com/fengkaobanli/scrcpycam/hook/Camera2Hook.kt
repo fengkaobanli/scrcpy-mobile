@@ -3,7 +3,9 @@ package com.fengkaobanli.scrcpycam.hook
 import android.graphics.ImageFormat
 import android.graphics.SurfaceTexture
 import android.hardware.camera2.CameraCaptureSession
+import android.hardware.camera2.CameraCharacteristics
 import android.hardware.camera2.CameraDevice
+import android.hardware.camera2.CameraManager
 import android.hardware.camera2.CaptureRequest
 import android.hardware.camera2.params.OutputConfiguration
 import android.hardware.camera2.params.SessionConfiguration
@@ -63,7 +65,7 @@ object Camera2Hook {
         val trackedReader: TrackedImageReader?,
     )
 
-    private class Camera2SessionState(val device: CameraDevice) {
+    private class Camera2SessionState(val device: CameraDevice, val isFrontCamera: Boolean?) {
         val dummyTexture: SurfaceTexture = SurfaceTexture(0).apply {
             setDefaultBufferSize(640, 480)
         }
@@ -93,7 +95,9 @@ object Camera2Hook {
                 var lastTimestampNs = 0L
                 while (running.get()) {
                     try {
-                        if (RemoteFrameProvider.isStreamCurrentlyActive) {
+                        if (RemoteFrameProvider.isStreamCurrentlyActive &&
+                            RemoteFrameProvider.isLensAllowed(isFrontCamera)
+                        ) {
                             // 1. Render to preview Surfaces
                             for (surface in previewSurfaces) {
                                 if (surface.isValid) {
@@ -266,6 +270,7 @@ object Camera2Hook {
     }
 
     private val installed = AtomicBoolean(false)
+    private val cameraIdFacingCache = Collections.synchronizedMap(HashMap<String, Boolean>())
     private val trackedReaders = Collections.synchronizedMap(WeakHashMap<Surface, TrackedImageReader>())
     private val activeDeviceSessions = Collections.synchronizedMap(WeakHashMap<CameraDevice, Camera2SessionState>())
     private val captureSessionOwners = Collections.synchronizedMap(WeakHashMap<CameraCaptureSession, Camera2SessionState>())
@@ -279,10 +284,45 @@ object Camera2Hook {
 
     fun install(classLoader: ClassLoader) {
         if (!installed.compareAndSet(false, true)) return
+        hookCameraManagerLensFacing(classLoader)
         hookImageReaderTracking(classLoader)
         hookCameraDeviceSessions(classLoader)
         hookCaptureRequestBuilder(classLoader)
         hookCaptureSessionImpl(classLoader)
+    }
+
+    private fun hookCameraManagerLensFacing(classLoader: ClassLoader) {
+        HookLogger.safeHook("Camera2.CameraManager") {
+            val mgrClass = XposedHelpers.findClass("android.hardware.camera2.CameraManager", classLoader)
+            val recordFacingHook = object : XC_MethodHook() {
+                override fun beforeHookedMethod(param: MethodHookParam) {
+                    HookLogger.safeHook("Camera2.openCamera.facing") {
+                        val mgr = param.thisObject as? CameraManager ?: return
+                        val cameraId = param.args.firstOrNull() as? String ?: return
+                        if (cameraIdFacingCache.containsKey(cameraId)) return
+                        try {
+                            val facing = mgr.getCameraCharacteristics(cameraId)
+                                .get(CameraCharacteristics.LENS_FACING)
+                            if (facing != null) {
+                                cameraIdFacingCache[cameraId] = (facing == CameraCharacteristics.LENS_FACING_FRONT)
+                            }
+                        } catch (_: Throwable) {
+                        }
+                    }
+                }
+            }
+            XposedBridge.hookAllMethods(mgrClass, "openCamera", recordFacingHook)
+            XposedBridge.hookAllMethods(mgrClass, "openCameraForUid", recordFacingHook)
+        }
+    }
+
+    private fun resolveDeviceIsFront(device: CameraDevice): Boolean? {
+        val id = try {
+            device.id
+        } catch (_: Throwable) {
+            return null
+        }
+        return cameraIdFacingCache[id]
     }
 
     private fun hookImageReaderTracking(classLoader: ClassLoader) {
@@ -381,15 +421,16 @@ object Camera2Hook {
                             if (param.args.isEmpty()) return
 
                             val firstArg = param.args[0]
+                            val isFront = resolveDeviceIsFront(device)
                             when {
                                 Build.VERSION.SDK_INT >= Build.VERSION_CODES.P && firstArg is SessionConfiguration -> {
-                                    if (!RemoteFrameProvider.isRemoteStreamActiveQuick()) {
+                                    if (!RemoteFrameProvider.isRemoteStreamActiveQuick(isFront)) {
                                         closeExistingSession(device)
                                         return
                                     }
                                     val realSurfaces = extractSurfacesFromOutputConfigs(firstArg.outputConfigurations)
                                     if (realSurfaces.isEmpty()) return
-                                    val session = createHijackedSession(device, realSurfaces)
+                                    val session = createHijackedSession(device, realSurfaces, isFront)
                                     val dummyCfg = OutputConfiguration(session.dummySurface)
                                     val newSessionCfg = SessionConfiguration(
                                         firstArg.sessionType,
@@ -405,13 +446,13 @@ object Camera2Hook {
                                 }
 
                                 firstArg is List<*> -> {
-                                    if (!RemoteFrameProvider.isRemoteStreamActiveQuick()) {
+                                    if (!RemoteFrameProvider.isRemoteStreamActiveQuick(isFront)) {
                                         closeExistingSession(device)
                                         return
                                     }
                                     val realSurfaces = firstArg.filterIsInstance<Surface>()
                                     if (realSurfaces.isEmpty()) return
-                                    val session = createHijackedSession(device, realSurfaces)
+                                    val session = createHijackedSession(device, realSurfaces, isFront)
                                     param.args[0] = listOf(session.dummySurface)
                                     session.startPump()
                                 }
@@ -431,13 +472,14 @@ object Camera2Hook {
                             val device = param.thisObject as? CameraDevice ?: return
                             val configs = (param.args.firstOrNull() as? List<*>)
                                 ?.filterIsInstance<OutputConfiguration>() ?: return
-                            if (!RemoteFrameProvider.isRemoteStreamActiveQuick()) {
+                            val isFront = resolveDeviceIsFront(device)
+                            if (!RemoteFrameProvider.isRemoteStreamActiveQuick(isFront)) {
                                 closeExistingSession(device)
                                 return
                             }
                             val realSurfaces = extractSurfacesFromOutputConfigs(configs)
                             if (realSurfaces.isEmpty()) return
-                            val session = createHijackedSession(device, realSurfaces)
+                            val session = createHijackedSession(device, realSurfaces, isFront)
                             param.args[0] = listOf(OutputConfiguration(session.dummySurface))
                             session.startPump()
                         }
@@ -455,11 +497,12 @@ object Camera2Hook {
                             val device = param.thisObject as? CameraDevice ?: return
                             val realSurfaces = (param.args.firstOrNull() as? List<*>)
                                 ?.filterIsInstance<Surface>() ?: return
-                            if (!RemoteFrameProvider.isRemoteStreamActiveQuick()) {
+                            val isFront = resolveDeviceIsFront(device)
+                            if (!RemoteFrameProvider.isRemoteStreamActiveQuick(isFront)) {
                                 closeExistingSession(device)
                                 return
                             }
-                            val session = createHijackedSession(device, realSurfaces)
+                            val session = createHijackedSession(device, realSurfaces, isFront)
                             param.args[0] = listOf(session.dummySurface)
                             session.startPump()
                         }
@@ -628,9 +671,10 @@ object Camera2Hook {
     private fun createHijackedSession(
         device: CameraDevice,
         realSurfaces: List<Surface>,
+        isFrontCamera: Boolean?,
     ): Camera2SessionState {
         closeExistingSession(device)
-        val session = Camera2SessionState(device)
+        val session = Camera2SessionState(device, isFrontCamera)
         activeDeviceSessions[device] = session
 
         for (surface in realSurfaces) {

@@ -19,6 +19,9 @@ import java.util.concurrent.atomic.AtomicReference
 class RemoteCamServer(
     private val frameStore: FrameStore,
     private val listenPort: Int = ScamProtocol.DEFAULT_PORT,
+    private val recamBridge: RecamTcpBridge? = null,
+    private val shouldDecodeH264Locally: () -> Boolean = { true },
+    private val onIdleTimeout: () -> Unit = {},
     private val onStatusChanged: () -> Unit = {},
 ) {
     companion object {
@@ -73,6 +76,8 @@ class RemoteCamServer(
                 val nowActive = frameStore.isStreamActive()
                 if (wasActive && !nowActive) {
                     Log.i(TAG, "Stream idle timeout (>3000ms); restoring physical camera")
+                    recamBridge?.disconnectForPassthrough()
+                    onIdleTimeout()
                     frameStore.notifyListeners()
                     onStatusChanged()
                 }
@@ -120,6 +125,12 @@ class RemoteCamServer(
                 }
 
                 val hdr = packet.header
+                val cfg = frameStore.getConfig()
+                val recamActive = cfg.engine == VirtualCamEngine.SYSTEM_RECAM && cfg.enabled
+                if (!recamActive) {
+                    recamBridge?.disconnectForPassthrough()
+                }
+
                 when (hdr.codec) {
                     ScamProtocol.CODEC_HEARTBEAT -> {
                         frameStore.onHeartbeat()
@@ -127,6 +138,14 @@ class RemoteCamServer(
 
                     ScamProtocol.CODEC_JPEG -> {
                         if (packet.payload.isNotEmpty()) {
+                            if (recamActive) {
+                                recamBridge?.onJpegPacket(
+                                    jpegBytes = packet.payload,
+                                    width = hdr.width,
+                                    height = hdr.height,
+                                    ptsMs = hdr.ptsMs,
+                                )
+                            }
                             frameStore.publishJpegFrame(
                                 width = hdr.width,
                                 height = hdr.height,
@@ -138,24 +157,52 @@ class RemoteCamServer(
                     }
 
                     ScamProtocol.CODEC_H264 -> {
-                        val yuv = h264Decoder.decode(
-                            annexBData = packet.payload,
-                            width = hdr.width,
-                            height = hdr.height,
-                            ptsMs = hdr.ptsMs,
-                            isConfigFlag = hdr.isConfig,
-                        )
-                        if (yuv != null) {
-                            frameStore.publishYuvFrame(
-                                width = yuv.width,
-                                height = yuv.height,
+                        if (recamActive) {
+                            recamBridge?.onH264Packet(
+                                annexBData = packet.payload,
+                                width = hdr.width,
+                                height = hdr.height,
+                                isConfigFlag = hdr.isConfig,
+                                isKeyframeFlag = hdr.isKeyframe,
+                            )
+                        }
+                        if (shouldDecodeH264Locally()) {
+                            val yuv = h264Decoder.decode(
+                                annexBData = packet.payload,
+                                width = hdr.width,
+                                height = hdr.height,
+                                ptsMs = hdr.ptsMs,
+                                isConfigFlag = hdr.isConfig,
+                            )
+                            if (yuv != null) {
+                                frameStore.publishYuvFrame(
+                                    width = yuv.width,
+                                    height = yuv.height,
+                                    rotationQuarters = hdr.rotationQuarters,
+                                    mirrorHorizontal = hdr.mirrorHorizontal,
+                                    yuv420 = yuv,
+                                )
+                            } else if (hdr.isConfig) {
+                                frameStore.onHeartbeat()
+                            } else if (recamActive) {
+                                frameStore.recordStreamPassThroughFrame(
+                                    width = hdr.width,
+                                    height = hdr.height,
+                                    rotationQuarters = hdr.rotationQuarters,
+                                    mirrorHorizontal = hdr.mirrorHorizontal,
+                                    codec = ScamProtocol.CODEC_H264,
+                                )
+                            }
+                        } else if (hdr.isConfig) {
+                            frameStore.onHeartbeat()
+                        } else {
+                            frameStore.recordStreamPassThroughFrame(
+                                width = hdr.width,
+                                height = hdr.height,
                                 rotationQuarters = hdr.rotationQuarters,
                                 mirrorHorizontal = hdr.mirrorHorizontal,
-                                yuv420 = yuv,
+                                codec = ScamProtocol.CODEC_H264,
                             )
-                        } else if (hdr.isConfig) {
-                            // Still treat SPS/PPS config packet as liveness signal
-                            frameStore.onHeartbeat()
                         }
                     }
                 }
@@ -171,6 +218,7 @@ class RemoteCamServer(
             }
             if (activeClientSocket.compareAndSet(socket, null)) {
                 h264Decoder.reset()
+                recamBridge?.disconnectForPassthrough()
                 frameStore.onClientDisconnected()
                 onStatusChanged()
                 Log.i(TAG, "iOS sender disconnected: $remoteAddr")
@@ -194,6 +242,7 @@ class RemoteCamServer(
         watchdogThread = null
         acceptThread = null
         h264Decoder.reset()
+        recamBridge?.disconnectForPassthrough()
         frameStore.onClientDisconnected()
         onStatusChanged()
         Log.i(TAG, "RemoteCamServer stopped")

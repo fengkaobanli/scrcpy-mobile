@@ -112,6 +112,7 @@ class LoopbackRelayServer(
                                 active = frameStore.isStreamActive(),
                                 rotationOverrideQuarters = rotQuarters,
                                 mirrorOverride = cfg.mirrorHorizontal,
+                                lensFilter = cfg.lensFilter,
                             ),
                         )
                     }
@@ -150,6 +151,7 @@ class LoopbackRelayServer(
                             height = 0,
                             frameSeq = 0L,
                             payload = ByteArray(0),
+                            lensFilter = cfg.lensFilter,
                         ),
                     )
                     lastSentActive = false
@@ -196,6 +198,7 @@ class LoopbackRelayServer(
                 height = frame.height,
                 frameSeq = frame.seq,
                 payload = jpeg,
+                lensFilter = cfg.lensFilter,
             )
         }
 
@@ -209,6 +212,7 @@ class LoopbackRelayServer(
                 height = yuv.height,
                 frameSeq = frame.seq,
                 payload = yuv.toPackedI420(),
+                lensFilter = cfg.lensFilter,
             )
         }
         return null

@@ -39,6 +39,7 @@ object LoopbackRelayProtocol {
         /** -1 for Auto, otherwise 0..3 quarters clockwise. */
         val rotationOverrideQuarters: Int,
         val mirrorOverride: Boolean,
+        val lensFilter: LensFilterMode = LensFilterMode.ALL,
     )
 
     data class RelayFrameMessage(
@@ -49,6 +50,7 @@ object LoopbackRelayProtocol {
         val height: Int,
         val frameSeq: Long,
         val payload: ByteArray,
+        val lensFilter: LensFilterMode = LensFilterMode.ALL,
     ) {
         val isActiveFrame: Boolean
             get() = msgType == MSG_FRAME_JPEG || msgType == MSG_FRAME_YUV420_PLANAR
@@ -62,6 +64,7 @@ object LoopbackRelayProtocol {
                 width == other.width &&
                 height == other.height &&
                 frameSeq == other.frameSeq &&
+                lensFilter == other.lensFilter &&
                 payload.contentEquals(other.payload)
         }
 
@@ -72,6 +75,7 @@ object LoopbackRelayProtocol {
             r = 31 * r + width
             r = 31 * r + height
             r = 31 * r + frameSeq.hashCode()
+            r = 31 * r + lensFilter.hashCode()
             r = 31 * r + payload.contentHashCode()
             return r
         }
@@ -87,7 +91,7 @@ object LoopbackRelayProtocol {
             (status.rotationOverrideQuarters and 0x03).toByte()
         }
         buf[6] = if (status.mirrorOverride) FLAG_MIRROR_HORIZONTAL.toByte() else 0
-        buf[7] = 0
+        buf[7] = (status.lensFilter.protocolCode and 0xFF).toByte()
         output.write(buf)
         output.flush()
     }
@@ -100,7 +104,8 @@ object LoopbackRelayProtocol {
         val rotRaw = buf[5]
         val rotOverride = if (rotRaw == ROTATION_OVERRIDE_AUTO) -1 else (rotRaw.toInt() and 0x03)
         val mirror = (buf[6].toInt() and FLAG_MIRROR_HORIZONTAL) != 0
-        return StatusResponse(active, rotOverride, mirror)
+        val lensFilter = LensFilterMode.fromProtocolCode(buf[7].toInt() and 0xFF)
+        return StatusResponse(active, rotOverride, mirror, lensFilter)
     }
 
     fun writeRelayFrame(output: OutputStream, msg: RelayFrameMessage) {
@@ -112,7 +117,7 @@ object LoopbackRelayProtocol {
         hdr[4] = msg.msgType
         hdr[5] = if (msg.mirrorHorizontal) FLAG_MIRROR_HORIZONTAL.toByte() else 0
         hdr[6] = (msg.rotationQuarters and 0x03).toByte()
-        hdr[7] = 0
+        hdr[7] = (msg.lensFilter.protocolCode and 0xFF).toByte()
         hdr[8] = ((msg.width ushr 8) and 0xFF).toByte()
         hdr[9] = (msg.width and 0xFF).toByte()
         hdr[10] = ((msg.height ushr 8) and 0xFF).toByte()
@@ -145,6 +150,7 @@ object LoopbackRelayProtocol {
         val msgType = hdr[4]
         val mirror = (hdr[5].toInt() and FLAG_MIRROR_HORIZONTAL) != 0
         val rotQuarters = hdr[6].toInt() and 0x03
+        val lensFilter = LensFilterMode.fromProtocolCode(hdr[7].toInt() and 0xFF)
         val width = ((hdr[8].toInt() and 0xFF) shl 8) or (hdr[9].toInt() and 0xFF)
         val height = ((hdr[10].toInt() and 0xFF) shl 8) or (hdr[11].toInt() and 0xFF)
         val frameSeq = ((hdr[12].toLong() and 0xFFL) shl 24) or
@@ -175,6 +181,7 @@ object LoopbackRelayProtocol {
             height = height,
             frameSeq = frameSeq,
             payload = payload,
+            lensFilter = lensFilter,
         )
     }
 

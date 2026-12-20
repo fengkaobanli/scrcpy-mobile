@@ -47,13 +47,26 @@
                         android:id="@+id/tvModuleStatus"
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
+                        android:background="@color/status_waiting_bg"
+                        android:paddingHorizontal="12dp"
+                        android:paddingVertical="8dp"
+                        android:text="@string/status_recam_ready_stopped"
+                        android:textColor="@color/status_waiting"
+                        android:textSize="13sp"
+                        android:textStyle="bold" />
+
+                    <TextView
+                        android:id="@+id/tvJpegWarning"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="8dp"
                         android:background="@color/status_inactive_bg"
                         android:paddingHorizontal="12dp"
                         android:paddingVertical="8dp"
-                        android:text="@string/status_module_inactive"
+                        android:text="@string/status_jpeg_warning"
                         android:textColor="@color/status_inactive"
-                        android:textSize="13sp"
-                        android:textStyle="bold" />
+                        android:textSize="12sp"
+                        android:visibility="gone" />
 
                     <TextView
                         android:id="@+id/tvServiceStatus"
@@ -207,7 +220,7 @@
             <com.google.android.material.card.MaterialCardView
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:layout_marginBottom="24dp"
+                android:layout_marginBottom="12dp"
                 app:cardCornerRadius="16dp"
                 app:cardElevation="1dp">
 
@@ -223,11 +236,97 @@
                         android:text="@string/section_settings"
                         android:textAppearance="?attr/textAppearanceTitleSmall" />
 
+                    <!-- Engine Selection -->
+                    <TextView
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="12dp"
+                        android:text="@string/label_engine_mode"
+                        android:textAppearance="?attr/textAppearanceBodyMedium" />
+
+                    <com.google.android.material.chip.ChipGroup
+                        android:id="@+id/chipGroupEngine"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="6dp"
+                        app:selectionRequired="true"
+                        app:singleSelection="true">
+
+                        <com.google.android.material.chip.Chip
+                            android:id="@+id/chipEngineRecam"
+                            style="@style/Widget.Material3.Chip.Filter"
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:checked="true"
+                            android:text="@string/engine_recam" />
+
+                        <com.google.android.material.chip.Chip
+                            android:id="@+id/chipEngineLsposed"
+                            style="@style/Widget.Material3.Chip.Filter"
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:text="@string/engine_lsposed" />
+                    </com.google.android.material.chip.ChipGroup>
+
+                    <TextView
+                        android:id="@+id/tvEngineDesc"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="2dp"
+                        android:text="@string/desc_engine_recam"
+                        android:textAppearance="?attr/textAppearanceBodySmall" />
+
+                    <!-- Lens Filter Selection -->
+                    <TextView
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="14dp"
+                        android:text="@string/label_lens_filter"
+                        android:textAppearance="?attr/textAppearanceBodyMedium" />
+
+                    <com.google.android.material.chip.ChipGroup
+                        android:id="@+id/chipGroupLensFilter"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="6dp"
+                        app:selectionRequired="true"
+                        app:singleSelection="true">
+
+                        <com.google.android.material.chip.Chip
+                            android:id="@+id/chipLensAll"
+                            style="@style/Widget.Material3.Chip.Filter"
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:checked="true"
+                            android:text="@string/lens_all" />
+
+                        <com.google.android.material.chip.Chip
+                            android:id="@+id/chipLensFront"
+                            style="@style/Widget.Material3.Chip.Filter"
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:text="@string/lens_front" />
+
+                        <com.google.android.material.chip.Chip
+                            android:id="@+id/chipLensBack"
+                            style="@style/Widget.Material3.Chip.Filter"
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:text="@string/lens_back" />
+                    </com.google.android.material.chip.ChipGroup>
+
+                    <TextView
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="2dp"
+                        android:text="@string/desc_lens_filter"
+                        android:textAppearance="?attr/textAppearanceBodySmall" />
+
                     <com.google.android.material.materialswitch.MaterialSwitch
                         android:id="@+id/switchVirtualCamEnabled"
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
-                        android:layout_marginTop="10dp"
+                        android:layout_marginTop="14dp"
                         android:checked="true"
                         android:text="@string/label_virtual_cam_enabled" />
 

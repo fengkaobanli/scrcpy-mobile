@@ -23,11 +23,15 @@ import java.util.concurrent.Executors
 import java.util.concurrent.ScheduledExecutorService
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicReference
 
 /**
  * Foreground service hosting:
  * 1. [RemoteCamServer] listening on `0.0.0.0:<port>` (default 19527) for iOS SCAM v1 video.
- * 2. [LoopbackRelayServer] on `127.0.0.1:19528` feeding live frames & bypass state to LSPosed hooks.
+ * 2. In [VirtualCamEngine.SYSTEM_RECAM] mode: manages the Root-level ReCam cameraserver engine
+ *    and bridges SCAM v1 H.264 Annex-B streams directly to `127.0.0.1:27183`.
+ * 3. In [VirtualCamEngine.LSPOSED] mode: hosts [LoopbackRelayServer] on `127.0.0.1:19528`
+ *    feeding live frames, bypass state, and lens filter mode to LSPosed hooks.
  */
 class RemoteCamForegroundService : Service() {
 
@@ -74,15 +78,27 @@ class RemoteCamForegroundService : Service() {
     private var loopbackRelayServer: LoopbackRelayServer? = null
     private var wakeLock: PowerManager.WakeLock? = null
     private var scheduler: ScheduledExecutorService? = null
-    private var previewExecutor = Executors.newSingleThreadExecutor { r ->
+
+    private val engineExecutor = Executors.newSingleThreadExecutor { r ->
+        Thread(r, "RemoteCam-RecamEngine").apply { isDaemon = true }
+    }
+    private val previewExecutor = Executors.newSingleThreadExecutor { r ->
         Thread(r, "RemoteCam-Preview").apply { isDaemon = true }
     }
+
+    private val serviceRunning = AtomicBoolean(false)
+    private val explicitStopRequested = AtomicBoolean(false)
     private val previewBusy = AtomicBoolean(false)
+    private val recamStatusRef = AtomicReference(RecamRuntimeStatus())
     private var lastPreviewRenderedSeq = -1L
     private var lastPreviewRenderMs = 0L
     private var currentPort = ScamProtocol.DEFAULT_PORT
+    private var activeEngine = VirtualCamEngine.SYSTEM_RECAM
+    private var lastObservedEnabled: Boolean = true
+    private var lastObservedLensFilter: LensFilterMode = LensFilterMode.ALL
 
     private val frameListener: () -> Unit = {
+        maybeHandleConfigChange()
         maybeSchedulePreviewUpdate()
     }
 
@@ -92,60 +108,102 @@ class RemoteCamForegroundService : Service() {
         super.onCreate()
         createNotificationChannel()
         acquireWakeLock()
-        ServiceStateBus.loadConfig(this)
+        val cfg = ServiceStateBus.loadConfig(this)
+        lastObservedEnabled = cfg.enabled
+        lastObservedLensFilter = cfg.lensFilter
         ServiceStateBus.frameStore.addListener(frameListener)
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         when (intent?.action) {
             ACTION_STOP -> {
-                stopServers()
+                explicitStopRequested.set(true)
+                stopServers(stopRecamDaemon = true)
                 stopForeground(STOP_FOREGROUND_REMOVE)
                 stopSelf()
                 return START_NOT_STICKY
             }
 
             ACTION_RESTART -> {
-                stopServers()
-                startServers()
+                explicitStopRequested.set(false)
+                stopServers(stopRecamDaemon = true)
+                startServers(forceRestartRecam = true)
             }
 
             else -> {
-                if (remoteCamServer?.isRunning != true) {
-                    startServers()
+                explicitStopRequested.set(false)
+                if (!serviceRunning.get()) {
+                    startServers(forceRestartRecam = false)
                 }
             }
         }
         return START_STICKY
     }
 
-    private fun startServers() {
+    private fun startServers(forceRestartRecam: Boolean) {
         val cfg = ServiceStateBus.loadConfig(this)
         currentPort = cfg.listenPort
+        activeEngine = cfg.engine
+        lastObservedEnabled = cfg.enabled
+        lastObservedLensFilter = cfg.lensFilter
+        serviceRunning.set(true)
 
-        startForegroundWithNotification(buildNotification(ServiceStateBus.frameStore.snapshot(true, currentPort)))
+        startForegroundWithNotification(buildNotification(buildCurrentSnapshot()))
 
-        try {
-            val relay = LoopbackRelayServer(
-                frameStore = ServiceStateBus.frameStore,
-                port = LoopbackRelayProtocol.DEFAULT_RELAY_PORT,
-            )
-            relay.start()
-            loopbackRelayServer = relay
-        } catch (t: Throwable) {
-            Log.e(TAG, "Failed to start LoopbackRelayServer: ${t.message}")
-        }
+        if (activeEngine == VirtualCamEngine.SYSTEM_RECAM) {
+            // Ensure no in-app sockets hold the port or trigger LSPosed hooks while ReCam owns the camera.
+            remoteCamServer?.stop()
+            remoteCamServer = null
+            loopbackRelayServer?.stop()
+            loopbackRelayServer = null
 
-        try {
-            val server = RemoteCamServer(
-                frameStore = ServiceStateBus.frameStore,
-                listenPort = currentPort,
-                onStatusChanged = { refreshStatusAndNotification() },
-            )
-            server.start()
-            remoteCamServer = server
-        } catch (t: Throwable) {
-            Log.e(TAG, "Failed to start RemoteCamServer on port $currentPort: ${t.message}")
+            val appCtx = applicationContext
+            val port = currentPort
+            val initialFilter = cfg.lensFilter
+            val initialEnabled = cfg.enabled
+            engineExecutor.execute {
+                val st = RecamEngineManager.startEngine(
+                    context = appCtx,
+                    listenPort = port,
+                    initialFilter = initialFilter,
+                    initialEnabled = initialEnabled,
+                    forceRestart = forceRestartRecam,
+                )
+                recamStatusRef.set(st)
+                refreshStatusAndNotification()
+            }
+        } else {
+            // Ensure ReCam is stopped when user chooses LSPosed mode so both engines never conflict.
+            engineExecutor.execute {
+                RecamEngineManager.stopEngine()
+                recamStatusRef.set(RecamEngineManager.queryStatus())
+                refreshStatusAndNotification()
+            }
+            try {
+                val relay = LoopbackRelayServer(
+                    frameStore = ServiceStateBus.frameStore,
+                    port = LoopbackRelayProtocol.DEFAULT_RELAY_PORT,
+                )
+                relay.start()
+                loopbackRelayServer = relay
+            } catch (t: Throwable) {
+                Log.e(TAG, "Failed to start LoopbackRelayServer: ${t.message}")
+            }
+
+            try {
+                val server = RemoteCamServer(
+                    frameStore = ServiceStateBus.frameStore,
+                    listenPort = currentPort,
+                    recamBridge = null,
+                    shouldDecodeH264Locally = { true },
+                    onIdleTimeout = {},
+                    onStatusChanged = { refreshStatusAndNotification() },
+                )
+                server.start()
+                remoteCamServer = server
+            } catch (t: Throwable) {
+                Log.e(TAG, "Failed to start RemoteCamServer on port $currentPort: ${t.message}")
+            }
         }
 
         scheduler?.shutdownNow()
@@ -153,7 +211,22 @@ class RemoteCamForegroundService : Service() {
             Thread(r, "RemoteCam-StatusTick").apply { isDaemon = true }
         }.also { exec ->
             exec.scheduleWithFixedDelay(
-                { refreshStatusAndNotification() },
+                {
+                    if (activeEngine == VirtualCamEngine.SYSTEM_RECAM) {
+                        engineExecutor.execute {
+                            val live = RecamEngineManager.queryStatus()
+                            val prev = recamStatusRef.get()
+                            recamStatusRef.set(
+                                live.copy(
+                                    errorMessage = if (live.active && live.feederRunning) null else prev.errorMessage,
+                                )
+                            )
+                            refreshStatusAndNotification()
+                        }
+                    } else {
+                        refreshStatusAndNotification()
+                    }
+                },
                 500L,
                 1000L,
                 TimeUnit.MILLISECONDS,
@@ -162,35 +235,108 @@ class RemoteCamForegroundService : Service() {
         refreshStatusAndNotification()
     }
 
-    private fun stopServers() {
+    private fun stopServers(stopRecamDaemon: Boolean) {
+        serviceRunning.set(false)
         scheduler?.shutdownNow()
         scheduler = null
+
         remoteCamServer?.stop()
         remoteCamServer = null
+
         loopbackRelayServer?.stop()
         loopbackRelayServer = null
+
+        if (stopRecamDaemon && activeEngine == VirtualCamEngine.SYSTEM_RECAM) {
+            try {
+                val future = engineExecutor.submit<RecamRuntimeStatus> {
+                    RecamEngineManager.stopEngine()
+                }
+                recamStatusRef.set(future.get(6L, TimeUnit.SECONDS))
+            } catch (t: Throwable) {
+                Log.w(TAG, "Timed out or failed while stopping ReCam engine: ${t.message}")
+            }
+        }
+
         ServiceStateBus.publishPreview(null)
-        ServiceStateBus.publishStatus(
-            ServiceStateBus.frameStore.snapshot(serviceRunning = false, listenPort = currentPort)
-        )
+        ServiceStateBus.publishStatus(buildCurrentSnapshot())
+    }
+
+    private fun maybeHandleConfigChange() {
+        if (!serviceRunning.get()) return
+        val cfg = ServiceStateBus.frameStore.getConfig()
+
+        val prevEnabled = lastObservedEnabled
+        val prevFilter = lastObservedLensFilter
+        if (cfg.enabled == prevEnabled && cfg.lensFilter == prevFilter) return
+
+        lastObservedEnabled = cfg.enabled
+        lastObservedLensFilter = cfg.lensFilter
+
+        if (activeEngine == VirtualCamEngine.SYSTEM_RECAM) {
+            if (cfg.enabled != prevEnabled) {
+                val newEnabled = cfg.enabled
+                engineExecutor.execute {
+                    RecamEngineManager.setSubstituteEnabled(newEnabled)
+                    if (!newEnabled) {
+                        RecamEngineManager.clearFramesImmediately()
+                    }
+                    recamStatusRef.set(RecamEngineManager.queryStatus())
+                    refreshStatusAndNotification()
+                }
+            }
+            if (cfg.lensFilter != prevFilter) {
+                val newFilter = cfg.lensFilter
+                engineExecutor.execute {
+                    RecamEngineManager.applyLensFilter(newFilter)
+                    recamStatusRef.set(RecamEngineManager.queryStatus())
+                    refreshStatusAndNotification()
+                }
+            }
+        }
+        refreshStatusAndNotification()
     }
 
     override fun onDestroy() {
         ServiceStateBus.frameStore.removeListener(frameListener)
-        stopServers()
+        // If killed by OEM background killer (e.g. ColorOS Athena/Hans), keep the detached uid=0
+        // ReCam daemon alive so active camera/WeChat streams never break. Only stop it on explicit ACTION_STOP.
+        stopServers(stopRecamDaemon = explicitStopRequested.get())
         previewExecutor.shutdownNow()
+        engineExecutor.shutdownNow()
         releaseWakeLock()
         super.onDestroy()
     }
 
+    private fun buildCurrentSnapshot(): StreamStatusSnapshot {
+        val running = serviceRunning.get()
+        val recam = recamStatusRef.get()
+        val cfg = ServiceStateBus.frameStore.getConfig()
+        if (activeEngine == VirtualCamEngine.SYSTEM_RECAM) {
+            val active = running && cfg.enabled && recam.streamActive
+            return StreamStatusSnapshot(
+                serviceRunning = running,
+                listenPort = currentPort,
+                clientConnected = running && recam.streamConnected,
+                clientAddress = recam.clientIp,
+                streamActive = active,
+                codecName = if (recam.streamConnected) recam.streamCodec else "NONE",
+                width = recam.streamWidth,
+                height = recam.streamHeight,
+                fps = recam.streamFps,
+                config = cfg,
+                recamStatus = recam,
+            )
+        }
+        return ServiceStateBus.frameStore.snapshot(running, currentPort, recam)
+    }
+
     private fun refreshStatusAndNotification() {
-        val running = remoteCamServer?.isRunning == true
-        val snap = ServiceStateBus.frameStore.snapshot(running, currentPort)
+        val snap = buildCurrentSnapshot()
         ServiceStateBus.publishStatus(snap)
         if (!snap.streamActive) {
             ServiceStateBus.publishPreview(null)
         }
-        if (running) {
+        if (snap.serviceRunning) {
             val nm = getSystemService(NotificationManager::class.java)
             nm?.notify(NOTIFICATION_ID, buildNotification(snap))
         }
@@ -200,6 +346,7 @@ class RemoteCamForegroundService : Service() {
         if (!ServiceStateBus.previewVisible) return
         val frame = ServiceStateBus.frameStore.getLatestFrame() ?: return
         if (frame.seq == lastPreviewRenderedSeq) return
+        if (frame.jpegBytes == null && frame.yuv420 == null) return
         val now = SystemClock.uptimeMillis()
         if (now - lastPreviewRenderMs < 40L) return // Cap UI preview at ~25 fps
         if (!previewBusy.compareAndSet(false, true)) return
@@ -286,6 +433,17 @@ class RemoteCamForegroundService : Service() {
             else -> snap.codecName
         }
 
+        val engineShort = if (snap.config.engine == VirtualCamEngine.SYSTEM_RECAM) {
+            getString(R.string.engine_short_recam)
+        } else {
+            getString(R.string.engine_short_lsposed)
+        }
+        val lensShort = when (snap.config.lensFilter) {
+            LensFilterMode.ALL -> getString(R.string.lens_all)
+            LensFilterMode.FRONT_ONLY -> getString(R.string.lens_front)
+            LensFilterMode.BACK_ONLY -> getString(R.string.lens_back)
+        }
+
         val title = if (snap.streamActive) {
             getString(
                 R.string.notif_title_streaming,
@@ -295,19 +453,23 @@ class RemoteCamForegroundService : Service() {
                 snap.height,
             )
         } else {
-            getString(R.string.notif_title_ready, ips)
+            getString(R.string.notif_title_ready, engineShort, ips)
         }
         val text = when {
+            snap.recamStatus.jpegFallbackWarning && snap.config.engine == VirtualCamEngine.SYSTEM_RECAM -> {
+                getString(R.string.notif_text_jpeg_warning)
+            }
             snap.streamActive -> getString(
                 R.string.notif_text_streaming,
+                engineShort,
+                lensShort,
                 snap.clientAddress ?: "iPhone",
-                ips,
             )
             snap.clientConnected && !snap.config.enabled -> getString(
                 R.string.notif_text_bypassed,
                 snap.clientAddress ?: "iPhone",
             )
-            else -> getString(R.string.notif_text_waiting)
+            else -> getString(R.string.notif_text_waiting, lensShort)
         }
 
         return NotificationCompat.Builder(this, CHANNEL_ID)

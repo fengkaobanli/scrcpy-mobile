@@ -5,6 +5,72 @@ import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
 
 /**
+ * Virtual camera backend engine selection.
+ */
+enum class VirtualCamEngine(val prefValue: String) {
+    /** Root-level cameraserver hook powered by ReCam (zero app injection, anti-risk-control). */
+    SYSTEM_RECAM("system_recam"),
+
+    /** Legacy LSPosed per-app Camera1/Camera2/CameraX hook. */
+    LSPOSED("lsposed");
+
+    companion object {
+        fun fromPrefValue(value: String?): VirtualCamEngine {
+            return entries.firstOrNull { it.prefValue == value } ?: SYSTEM_RECAM
+        }
+    }
+}
+
+/**
+ * Lens takeover scope applied to both ReCam and LSPosed engines.
+ */
+enum class LensFilterMode(val wireValue: String, val protocolCode: Int) {
+    ALL("all", 0),
+    FRONT_ONLY("front", 1),
+    BACK_ONLY("back", 2);
+
+    fun matchesLensFacing(isFront: Boolean?): Boolean {
+        return when (this) {
+            ALL -> true
+            FRONT_ONLY -> isFront == true
+            BACK_ONLY -> isFront == false
+        }
+    }
+
+    companion object {
+        fun fromWireValue(value: String?): LensFilterMode {
+            return entries.firstOrNull { it.wireValue == value } ?: ALL
+        }
+
+        fun fromProtocolCode(code: Int): LensFilterMode {
+            return entries.firstOrNull { it.protocolCode == code } ?: ALL
+        }
+    }
+}
+
+data class RecamRuntimeStatus(
+    val rootAvailable: Boolean = false,
+    val injected: Boolean = false,
+    val active: Boolean = false,
+    val hooksInstalled: Int = 0,
+    val feederRunning: Boolean = false,
+    val lensFilter: LensFilterMode = LensFilterMode.ALL,
+    val substituteEnabled: Boolean = true,
+    val publishedFrames: Long = 0L,
+    val consumedFrames: Long = 0L,
+    val filteredOutFrames: Long = 0L,
+    val streamConnected: Boolean = false,
+    val streamActive: Boolean = false,
+    val streamCodec: String = "NONE",
+    val streamWidth: Int = 0,
+    val streamHeight: Int = 0,
+    val streamFps: Float = 0f,
+    val clientIp: String? = null,
+    val jpegFallbackWarning: Boolean = false,
+    val errorMessage: String? = null,
+)
+
+/**
  * User-configurable virtual camera settings shared between UI, receiver service, and loopback relay.
  */
 data class VirtualCamConfig(
@@ -13,6 +79,8 @@ data class VirtualCamConfig(
     /** -1 = Auto (use sender rotation), otherwise 0, 90, 180, 270 clockwise. */
     val rotationOverrideDegrees: Int = ROTATION_AUTO,
     val mirrorHorizontal: Boolean = false,
+    val engine: VirtualCamEngine = VirtualCamEngine.SYSTEM_RECAM,
+    val lensFilter: LensFilterMode = LensFilterMode.ALL,
 ) {
     fun resolveRotationQuarters(senderRotationQuarters: Int): Int {
         return if (rotationOverrideDegrees == ROTATION_AUTO) {
@@ -57,6 +125,7 @@ data class StreamStatusSnapshot(
     val height: Int = 0,
     val fps: Float = 0f,
     val config: VirtualCamConfig = VirtualCamConfig(),
+    val recamStatus: RecamRuntimeStatus = RecamRuntimeStatus(),
 )
 
 /**
@@ -170,6 +239,34 @@ class FrameStore(
         return frame
     }
 
+    /**
+     * Records liveness, resolution, and FPS for direct pass-through streams (e.g. ReCam H.264 bridge
+     * when local UI preview is hidden) without incurring redundant local MediaCodec decoding.
+     */
+    fun recordStreamPassThroughFrame(
+        width: Int,
+        height: Int,
+        rotationQuarters: Int,
+        mirrorHorizontal: Boolean,
+        codec: Byte,
+    ): RemoteFrame {
+        val now = clockMs()
+        val seq = frameSeq.incrementAndGet()
+        val frame = RemoteFrame(
+            seq = seq,
+            receivedAtMs = now,
+            width = width,
+            height = height,
+            senderRotationQuarters = rotationQuarters and 0x03,
+            senderMirror = mirrorHorizontal,
+            codec = codec,
+            jpegBytes = null,
+            yuv420 = null,
+        )
+        recordFrame(frame, now)
+        return frame
+    }
+
     private fun recordFrame(frame: RemoteFrame, now: Long) {
         lastPacketAtMs = now
         lastCodec = frame.codec
@@ -204,7 +301,11 @@ class FrameStore(
         return (nowMs - last) <= ScamProtocol.IDLE_TIMEOUT_MS
     }
 
-    fun snapshot(serviceRunning: Boolean, listenPort: Int): StreamStatusSnapshot {
+    fun snapshot(
+        serviceRunning: Boolean,
+        listenPort: Int,
+        recamStatus: RecamRuntimeStatus = RecamRuntimeStatus(),
+    ): StreamStatusSnapshot {
         val now = clockMs()
         val active = isStreamActive(now)
         val latest = latestFrameRef.get()
@@ -225,6 +326,7 @@ class FrameStore(
             height = if (active) (latest?.height ?: 0) else 0,
             fps = if (active) currentFps else 0f,
             config = configRef.get(),
+            recamStatus = recamStatus,
         )
     }
 

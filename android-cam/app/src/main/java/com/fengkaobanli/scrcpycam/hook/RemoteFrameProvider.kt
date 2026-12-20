@@ -9,6 +9,7 @@ import android.graphics.Paint
 import android.graphics.Rect
 import android.graphics.RectF
 import android.view.Surface
+import com.fengkaobanli.scrcpycam.stream.LensFilterMode
 import com.fengkaobanli.scrcpycam.stream.LoopbackRelayClient
 import com.fengkaobanli.scrcpycam.stream.LoopbackRelayProtocol
 import com.fengkaobanli.scrcpycam.stream.YuvConverter
@@ -45,6 +46,9 @@ object RemoteFrameProvider {
     @Volatile
     private var streamActiveFlag: Boolean = false
 
+    @Volatile
+    private var currentLensFilter: LensFilterMode = LensFilterMode.ALL
+
     private val cacheLock = Any()
     private var cachedBitmapSeq: Long = -1L
     private var cachedBitmap: Bitmap? = null
@@ -63,16 +67,24 @@ object RemoteFrameProvider {
     /**
      * Fast transparent-bypass check (<5ms typical, hard-bounded at [timeoutMs]).
      * Safe to invoke from ANY thread including Android main thread.
+     *
+     * @param isFrontCamera true if front-facing lens, false if back-facing, null if unknown.
      */
-    fun isRemoteStreamActiveQuick(timeoutMs: Int = 150): Boolean {
+    fun isRemoteStreamActiveQuick(isFrontCamera: Boolean? = null, timeoutMs: Int = 150): Boolean {
         return try {
             val future = probeExecutor.submit<Boolean> {
-                relayClient.queryStatus(timeoutMs)?.active == true
+                val status = relayClient.queryStatus(timeoutMs) ?: return@submit false
+                currentLensFilter = status.lensFilter
+                status.active && status.lensFilter.matchesLensFacing(isFrontCamera)
             }
             future.get((timeoutMs + 30).toLong(), TimeUnit.MILLISECONDS)
         } catch (_: Throwable) {
             false
         }
+    }
+
+    fun isLensAllowed(isFrontCamera: Boolean?): Boolean {
+        return currentLensFilter.matchesLensFacing(isFrontCamera)
     }
 
     @Synchronized
@@ -103,6 +115,7 @@ object RemoteFrameProvider {
                         shouldContinue = { refCount.get() > 0 },
                         onSocketOpened = { sock -> activeSocket.set(sock) },
                         onMessage = { msg ->
+                            currentLensFilter = msg.lensFilter
                             if (msg.msgType == LoopbackRelayProtocol.MSG_INACTIVE) {
                                 streamActiveFlag = false
                                 latestMessage.set(null)

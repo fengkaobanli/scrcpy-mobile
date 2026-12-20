@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="status_active">#81C784</color>
+    <color name="status_active_bg">#1B3320</color>
+    <color name="status_inactive">#EF9A9A</color>
+    <color name="status_inactive_bg">#3B1D20</color>
+    <color name="status_waiting">#FFB74D</color>
+    <color name="status_waiting_bg">#3A2A14</color>
+</resources>
