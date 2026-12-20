@@ -268,5 +268,27 @@ class RecamBridgeAndFilterTest {
         assertEquals(1080, status.streamHeight)
         assertEquals(18500, status.streamBitrateKbps)
         assertEquals("192.168.1.66", status.clientIp)
+        assertTrue(status.hapticSyncEnabled)
+    }
+
+    @Test
+    fun recamStatusJson_parsesHapticSyncFlagAndDefaultConfigEnabled() {
+        assertTrue(VirtualCamConfig().hapticSyncEnabled)
+
+        val disabledJson = """
+            {
+              "root": true,
+              "feeder": { "running": true, "pid": 8888 },
+              "haptic_sync": { "enabled": false },
+              "payload": { "injected": true, "active": true, "hooks_installed": 9 },
+              "ring": { "present": true, "lens_filter": "all", "substitute_enabled": true }
+            }
+        """.trimIndent()
+        val disabled = RecamEngineManager.parseStatusJson(disabledJson)
+        assertFalse(disabled.hapticSyncEnabled)
+
+        val enabledJson = disabledJson.replace("\"enabled\": false", "\"enabled\": true")
+        val enabled = RecamEngineManager.parseStatusJson(enabledJson)
+        assertTrue(enabled.hapticSyncEnabled)
     }
 }

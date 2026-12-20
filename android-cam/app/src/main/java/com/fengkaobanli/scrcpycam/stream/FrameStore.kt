@@ -56,6 +56,7 @@ data class RecamRuntimeStatus(
     val feederRunning: Boolean = false,
     val lensFilter: LensFilterMode = LensFilterMode.ALL,
     val substituteEnabled: Boolean = true,
+    val hapticSyncEnabled: Boolean = true,
     val publishedFrames: Long = 0L,
     val consumedFrames: Long = 0L,
     val filteredOutFrames: Long = 0L,
@@ -82,6 +83,7 @@ data class VirtualCamConfig(
     val mirrorHorizontal: Boolean = false,
     val engine: VirtualCamEngine = VirtualCamEngine.SYSTEM_RECAM,
     val lensFilter: LensFilterMode = LensFilterMode.ALL,
+    val hapticSyncEnabled: Boolean = true,
 ) {
     fun resolveRotationQuarters(senderRotationQuarters: Int): Int {
         return if (rotationOverrideDegrees == ROTATION_AUTO) {

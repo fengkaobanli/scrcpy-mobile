@@ -37,6 +37,7 @@ using recam::ShmLane;
 
 static volatile sig_atomic_t g_stop = 0;
 static void on_signal(int) { g_stop = 1; }
+static void on_reload_signal(int);
 
 static uint64_t now_ns()
 {
@@ -110,6 +111,13 @@ static int                 g_listenFd   = -1;
 static int                 g_scamListenFd = -1;
 static char                g_clientIp[40] = {0};
 static recam::ScmcServer   g_scmcServer;
+static bool                g_hapticSyncDefault = true;
+static std::string         g_hapticControlFile = recam::ScmcServer::kDefaultHapticControlFile;
+
+static void on_reload_signal(int)
+{
+    g_scmcServer.notify_config_changed();
+}
 
 struct PendingProbe {
     int         fd = -1;
@@ -712,6 +720,11 @@ int recam::cli::feed(int argc, char** argv)
     sa.sa_flags = 0;
     sigaction(SIGINT, &sa, nullptr);
     sigaction(SIGTERM, &sa, nullptr);
+    struct sigaction saReload {};
+    saReload.sa_handler = on_reload_signal;
+    sigemptyset(&saReload.sa_mask);
+    saReload.sa_flags = SA_RESTART;
+    sigaction(SIGUSR1, &saReload, nullptr);
     signal(SIGHUP, SIG_IGN);
     signal(SIGPIPE, SIG_IGN);
 
@@ -720,6 +733,8 @@ int recam::cli::feed(int argc, char** argv)
     g_initialFilter = recam::kLensFilterAll;
     g_scamListenPort = 0;
     g_idleTimeoutNs = 2800ull * 1000 * 1000;
+    g_hapticSyncDefault = true;
+    g_hapticControlFile = recam::ScmcServer::kDefaultHapticControlFile;
     const char* src = nullptr;
 
     for (int i = 1; i < argc; ++i) {
@@ -738,6 +753,13 @@ int recam::cli::feed(int argc, char** argv)
         } else if (!strcmp(argv[i], "--idle-timeout-ms") && i + 1 < argc) {
             const long ms = strtol(argv[++i], nullptr, 10);
             if (ms >= 200 && ms <= 60000) g_idleTimeoutNs = static_cast<uint64_t>(ms) * 1000000ull;
+        } else if (!strcmp(argv[i], "--haptic-sync") && i + 1 < argc) {
+            const char* v = argv[++i];
+            if (!strcmp(v, "1") || !strcmp(v, "true") || !strcmp(v, "on"))       g_hapticSyncDefault = true;
+            else if (!strcmp(v, "0") || !strcmp(v, "false") || !strcmp(v, "off")) g_hapticSyncDefault = false;
+            else { fprintf(stderr, "feed: invalid --haptic-sync '%s'\n", v); return 2; }
+        } else if (!strcmp(argv[i], "--haptic-control-file") && i + 1 < argc) {
+            g_hapticControlFile = argv[++i];
         } else if (argv[i][0] == '-') {
             fprintf(stderr, "feed: unknown option '%s'\n", argv[i]);
             return 2;
@@ -765,6 +787,7 @@ int recam::cli::feed(int argc, char** argv)
         g_decoder.close();
         return 1;
     }
+    g_scmcServer.configure_haptic(g_hapticSyncDefault, g_hapticControlFile);
     g_scmcServer.start();
 
     int rc = 0;

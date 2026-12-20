@@ -72,6 +72,7 @@ LOCAL_SRC_FILES := \
     src/injector/elfsym.cpp \
     src/injector/target.cpp \
     src/feed/main.cpp \
+    src/feed/haptic_parser.cpp \
     src/feed/scmc_server.cpp \
     src/feed/decoder.cpp \
     src/feed/scale.cpp \

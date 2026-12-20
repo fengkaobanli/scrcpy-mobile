@@ -23,6 +23,7 @@ object RecamEngineManager {
     private const val REMOTE_FEED_LOG = "$REMOTE_DIR/feed.log"
     private const val REMOTE_FEED_PID = "$REMOTE_DIR/feed.pid"
     private const val REMOTE_FEED_PORT = "$REMOTE_DIR/feed.port"
+    private const val REMOTE_HAPTIC_CONTROL = "$REMOTE_DIR/haptic_sync"
     private const val REMOTE_VERSION_FILE = "$REMOTE_DIR/.bundle_sha256"
 
     private val lifecycleLock = Any()
@@ -102,6 +103,7 @@ object RecamEngineManager {
         initialEnabled: Boolean = true,
         initialRotationDegrees: Int = VirtualCamConfig.ROTATION_AUTO,
         initialMirrorHorizontal: Boolean = false,
+        initialHapticSyncEnabled: Boolean = true,
         forceRestart: Boolean = false,
     ): RecamRuntimeStatus {
         synchronized(lifecycleLock) {
@@ -131,6 +133,7 @@ object RecamEngineManager {
                     applyLensFilter(initialFilter)
                     setSubstituteEnabled(initialEnabled)
                     applyTransform(initialRotationDegrees, initialMirrorHorizontal)
+                    setHapticSyncEnabled(initialHapticSyncEnabled)
                     val synced = queryStatusInternal(rootKnown = true)
                     Log.i(
                         TAG,
@@ -155,13 +158,14 @@ object RecamEngineManager {
                 }
             }
 
-            // Apply initial lens filter, master switch, and rotation/mirror immediately on the shared ring.
+            // Apply initial lens filter, master switch, rotation/mirror, and haptic sync control.
             runSu("'$REMOTE_BIN' filter ${initialFilter.wireValue}", timeoutMs = 4000L)
             runSu("'$REMOTE_BIN' enable ${if (initialEnabled) 1 else 0}", timeoutMs = 4000L)
             applyTransform(initialRotationDegrees, initialMirrorHorizontal)
+            setHapticSyncEnabled(initialHapticSyncEnabled)
 
             // Launch feeder in silent passthrough mode (--no-test-pattern) listening directly on SCAM port.
-            val started = startFeederProcessLocked(listenPort, initialFilter)
+            val started = startFeederProcessLocked(listenPort, initialFilter, initialHapticSyncEnabled)
             if (!started) {
                 val logTail = runSu("tail -n 10 '$REMOTE_FEED_LOG' 2>/dev/null", timeoutMs = 3000L).stdout.trim()
                 return queryStatusInternal(rootKnown = true).copy(
@@ -227,6 +231,22 @@ object RecamEngineManager {
     }
 
     /**
+     * Hot-toggles SCMC real-time haptic sync to iPhone without restarting `recam feed` or camera hooks.
+     */
+    fun setHapticSyncEnabled(enabled: Boolean): Boolean {
+        val flag = if (enabled) 1 else 0
+        val cmd = "if [ -x '$REMOTE_BIN' ]; then '$REMOTE_BIN' haptic $flag; " +
+            "else mkdir -p '$REMOTE_DIR' && printf '%s\\n' '$flag' > '$REMOTE_HAPTIC_CONTROL'; fi"
+        val r = runSu(cmd, timeoutMs = 3000L)
+        if (r.exitCode == 0) {
+            Log.i(TAG, "Hot-switched ReCam hapticSyncEnabled -> $enabled")
+            return true
+        }
+        Log.w(TAG, "recam haptic $flag failed rc=${r.exitCode} err=${r.stderr}")
+        return false
+    }
+
+    /**
      * Immediately clears all published frames in the ring so the physical camera resumes with 0ms delay.
      */
     fun clearFramesImmediately(): Boolean {
@@ -253,12 +273,19 @@ object RecamEngineManager {
         return if (r.exitCode == 0) r.stdout.trim().toIntOrNull() else null
     }
 
-    private fun startFeederProcessLocked(listenPort: Int, initialFilter: LensFilterMode): Boolean {
+    private fun startFeederProcessLocked(
+        listenPort: Int,
+        initialFilter: LensFilterMode,
+        initialHapticSyncEnabled: Boolean,
+    ): Boolean {
+        val hapticFlag = if (initialHapticSyncEnabled) 1 else 0
         val launchCmd = buildString {
             append("rm -f '$REMOTE_FEED_LOG' '$REMOTE_FEED_PID' && ")
             append("printf '%s\\n' '$listenPort' > '$REMOTE_FEED_PORT' && ")
+            append("printf '%s\\n' '$hapticFlag' > '$REMOTE_HAPTIC_CONTROL' && ")
             append("setsid '$REMOTE_BIN' feed --no-test-pattern --scam-port $listenPort ")
             append("--filter ${initialFilter.wireValue} --idle-timeout-ms 2800 ")
+            append("--haptic-sync $hapticFlag --haptic-control-file '$REMOTE_HAPTIC_CONTROL' ")
             append(">'$REMOTE_FEED_LOG' 2>&1 </dev/null & ")
             append("echo \$! > '$REMOTE_FEED_PID'")
         }
@@ -334,6 +361,7 @@ object RecamEngineManager {
             val rootBody = jsonText.substring(start, end + 1)
             val payloadBody = extractJsonObjectBlock(rootBody, "payload")
             val feederBody = extractJsonObjectBlock(rootBody, "feeder")
+            val hapticBody = extractJsonObjectBlock(rootBody, "haptic_sync")
             val ringBody = extractJsonObjectBlock(rootBody, "ring")
             val streamBody = ringBody?.let { extractJsonObjectBlock(it, "stream") }
             val ip = streamBody?.let { extractJsonString(it, "client_ip") }?.takeIf { it.isNotBlank() }
@@ -348,6 +376,7 @@ object RecamEngineManager {
                     ringBody?.let { extractJsonString(it, "lens_filter") } ?: "all",
                 ),
                 substituteEnabled = ringBody?.let { extractJsonBoolean(it, "substitute_enabled") } ?: true,
+                hapticSyncEnabled = hapticBody?.let { extractJsonBoolean(it, "enabled") } ?: true,
                 publishedFrames = ringBody?.let { extractJsonLong(it, "published") } ?: 0L,
                 consumedFrames = ringBody?.let { extractJsonLong(it, "consumed") } ?: 0L,
                 filteredOutFrames = ringBody?.let { extractJsonLong(it, "filtered_out_frames") } ?: 0L,

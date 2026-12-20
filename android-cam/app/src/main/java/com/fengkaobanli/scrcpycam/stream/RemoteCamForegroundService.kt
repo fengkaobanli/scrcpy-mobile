@@ -108,6 +108,7 @@ class RemoteCamForegroundService : Service() {
     private var lastObservedLensFilter: LensFilterMode = LensFilterMode.ALL
     private var lastObservedRotation: Int = VirtualCamConfig.ROTATION_AUTO
     private var lastObservedMirror: Boolean = false
+    private var lastObservedHapticSync: Boolean = true
     @Volatile
     private var lastNotificationSignature: String? = null
 
@@ -130,6 +131,7 @@ class RemoteCamForegroundService : Service() {
         lastObservedLensFilter = cfg.lensFilter
         lastObservedRotation = cfg.rotationOverrideDegrees
         lastObservedMirror = cfg.mirrorHorizontal
+        lastObservedHapticSync = cfg.hapticSyncEnabled
         ServiceStateBus.frameStore.addListener(frameListener)
         ServiceStateBus.addUiForegroundListener(uiForegroundListener)
     }
@@ -196,6 +198,7 @@ class RemoteCamForegroundService : Service() {
         lastObservedLensFilter = cfg.lensFilter
         lastObservedRotation = cfg.rotationOverrideDegrees
         lastObservedMirror = cfg.mirrorHorizontal
+        lastObservedHapticSync = cfg.hapticSyncEnabled
         serviceRunning.set(true)
         lastNotificationSignature = null
 
@@ -218,6 +221,7 @@ class RemoteCamForegroundService : Service() {
             val initialEnabled = cfg.enabled
             val initialRotation = cfg.rotationOverrideDegrees
             val initialMirror = cfg.mirrorHorizontal
+            val initialHapticSync = cfg.hapticSyncEnabled
             engineExecutor.execute {
                 val st = RecamEngineManager.startEngine(
                     context = appCtx,
@@ -226,6 +230,7 @@ class RemoteCamForegroundService : Service() {
                     initialEnabled = initialEnabled,
                     initialRotationDegrees = initialRotation,
                     initialMirrorHorizontal = initialMirror,
+                    initialHapticSyncEnabled = initialHapticSync,
                     forceRestart = forceRestartRecam,
                 )
                 recamStatusRef.set(st)
@@ -410,16 +415,19 @@ class RemoteCamForegroundService : Service() {
         val prevFilter = lastObservedLensFilter
         val prevRot = lastObservedRotation
         val prevMirror = lastObservedMirror
+        val prevHapticSync = lastObservedHapticSync
         if (cfg.enabled == prevEnabled &&
             cfg.lensFilter == prevFilter &&
             cfg.rotationOverrideDegrees == prevRot &&
-            cfg.mirrorHorizontal == prevMirror
+            cfg.mirrorHorizontal == prevMirror &&
+            cfg.hapticSyncEnabled == prevHapticSync
         ) return
 
         lastObservedEnabled = cfg.enabled
         lastObservedLensFilter = cfg.lensFilter
         lastObservedRotation = cfg.rotationOverrideDegrees
         lastObservedMirror = cfg.mirrorHorizontal
+        lastObservedHapticSync = cfg.hapticSyncEnabled
 
         if (activeEngine == VirtualCamEngine.SYSTEM_RECAM) {
             if (cfg.enabled != prevEnabled) {
@@ -446,6 +454,14 @@ class RemoteCamForegroundService : Service() {
                 val newMirror = cfg.mirrorHorizontal
                 engineExecutor.execute {
                     RecamEngineManager.applyTransform(newRot, newMirror)
+                    recamStatusRef.set(RecamEngineManager.queryStatus())
+                    refreshStatusAndNotification()
+                }
+            }
+            if (cfg.hapticSyncEnabled != prevHapticSync) {
+                val newHaptic = cfg.hapticSyncEnabled
+                engineExecutor.execute {
+                    RecamEngineManager.setHapticSyncEnabled(newHaptic)
                     recamStatusRef.set(RecamEngineManager.queryStatus())
                     refreshStatusAndNotification()
                 }

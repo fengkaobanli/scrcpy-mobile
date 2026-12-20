@@ -19,6 +19,7 @@ object ServiceStateBus {
     private const val KEY_MIRROR_HORIZONTAL = "mirror_horizontal"
     private const val KEY_ENGINE = "virtual_cam_engine"
     private const val KEY_LENS_FILTER = "lens_filter_mode"
+    private const val KEY_HAPTIC_SYNC_ENABLED = "haptic_sync_enabled"
 
     val frameStore: FrameStore = FrameStore()
 
@@ -69,6 +70,7 @@ object ServiceStateBus {
             mirrorHorizontal = prefs.getBoolean(KEY_MIRROR_HORIZONTAL, false),
             engine = VirtualCamEngine.fromPrefValue(prefs.getString(KEY_ENGINE, VirtualCamEngine.SYSTEM_RECAM.prefValue)),
             lensFilter = LensFilterMode.fromWireValue(prefs.getString(KEY_LENS_FILTER, LensFilterMode.ALL.wireValue)),
+            hapticSyncEnabled = prefs.getBoolean(KEY_HAPTIC_SYNC_ENABLED, true),
         )
         frameStore.updateConfig(cfg)
         return cfg
@@ -84,6 +86,7 @@ object ServiceStateBus {
             .putBoolean(KEY_MIRROR_HORIZONTAL, safeConfig.mirrorHorizontal)
             .putString(KEY_ENGINE, safeConfig.engine.prefValue)
             .putString(KEY_LENS_FILTER, safeConfig.lensFilter.wireValue)
+            .putBoolean(KEY_HAPTIC_SYNC_ENABLED, safeConfig.hapticSyncEnabled)
             .apply()
         frameStore.updateConfig(safeConfig)
         _status.value = _status.value.copy(config = safeConfig)

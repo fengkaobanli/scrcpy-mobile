@@ -12,8 +12,24 @@
 #include "target.hpp"
 #include "../common/control.hpp"
 #include "../common/shmframe.hpp"
+#include "../feed/scmc_server.hpp"
 
 namespace t = recam::target;
+
+static bool read_haptic_sync_enabled()
+{
+    const int fd = open(recam::ScmcServer::kDefaultHapticControlFile, O_RDONLY | O_CLOEXEC);
+    if (fd < 0) return true;
+    char buf[16]{};
+    const ssize_t n = read(fd, buf, sizeof(buf) - 1);
+    close(fd);
+    if (n <= 0) return true;
+    for (ssize_t i = 0; i < n; ++i) {
+        if (buf[i] == ' ' || buf[i] == '\t' || buf[i] == '\r' || buf[i] == '\n') continue;
+        return !(buf[i] == '0' || buf[i] == 'f' || buf[i] == 'F' || buf[i] == 'n' || buf[i] == 'N');
+    }
+    return true;
+}
 
 // Read-only and ptrace-free, so polling this can never disturb the camera.
 static bool read_at(pid_t pid, uintptr_t addr, void* out, size_t len)
@@ -64,6 +80,7 @@ int recam::cli::status()
     const pid_t feeder = t::find("recam", "feed");
     printf("  \"feeder\": { \"running\": %s, \"pid\": %d },\n",
            yn(feeder > 0), feeder > 0 ? feeder : 0);
+    printf("  \"haptic_sync\": { \"enabled\": %s },\n", yn(read_haptic_sync_enabled()));
 
     recam::ControlBlock cb{};
     bool haveCb = false;

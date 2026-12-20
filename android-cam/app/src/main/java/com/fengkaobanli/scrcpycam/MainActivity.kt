@@ -121,6 +121,7 @@ class MainActivity : AppCompatActivity() {
             binding.chipGroupLensFilter.check(lensChipId)
 
             binding.switchVirtualCamEnabled.isChecked = cfg.enabled
+            binding.switchHapticSyncEnabled.isChecked = cfg.hapticSyncEnabled
             binding.switchMirror.isChecked = cfg.mirrorHorizontal
             binding.etPort.setText(cfg.listenPort.toString())
             val chipId = when (cfg.rotationOverrideDegrees) {
@@ -208,6 +209,18 @@ class MainActivity : AppCompatActivity() {
         binding.switchVirtualCamEnabled.setOnCheckedChangeListener { _, isChecked ->
             if (suppressControlCallbacks) return@setOnCheckedChangeListener
             updateConfig(currentConfig.copy(enabled = isChecked))
+        }
+
+        binding.switchHapticSyncEnabled.setOnCheckedChangeListener { _, isChecked ->
+            if (suppressControlCallbacks) return@setOnCheckedChangeListener
+            updateConfig(currentConfig.copy(hapticSyncEnabled = isChecked))
+            if (serviceRunning) {
+                Toast.makeText(
+                    this,
+                    if (isChecked) R.string.haptic_sync_enabled_toast else R.string.haptic_sync_disabled_toast,
+                    Toast.LENGTH_SHORT,
+                ).show()
+            }
         }
 
         binding.switchMirror.setOnCheckedChangeListener { _, isChecked ->

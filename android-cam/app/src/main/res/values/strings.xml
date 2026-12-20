@@ -54,6 +54,10 @@
 
     <string name="label_virtual_cam_enabled">启用虚拟相机接管</string>
     <string name="desc_virtual_cam_enabled">关闭后立即强制透明放行，所有应用马上恢复使用本机物理相机</string>
+    <string name="label_haptic_sync_enabled">同步震动到 iPhone</string>
+    <string name="desc_haptic_sync_enabled">将本机打字、轻触与通知震动实时同步到已连接的 iPhone，支持运行中热切换，无连接时零额外耗电</string>
+    <string name="haptic_sync_enabled_toast">已开启「同步震动到 iPhone」（实时生效）</string>
+    <string name="haptic_sync_disabled_toast">已关闭「同步震动到 iPhone」（实时生效）</string>
     <string name="label_listen_port">TCP 监听端口</string>
     <string name="label_rotation_override">画面额外旋转（支持实时热生效）</string>
     <string name="label_mirror_horizontal">水平镜像翻转（实时热生效，微信/前摄可一键切换）</string>

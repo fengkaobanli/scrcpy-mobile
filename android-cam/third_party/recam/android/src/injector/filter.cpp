@@ -4,16 +4,20 @@
 
 #include <errno.h>
 #include <fcntl.h>
+#include <signal.h>
 #include <string.h>
 #include <sys/mman.h>
+#include <sys/stat.h>
 #include <unistd.h>
 
 #include <cstdio>
 #include <cstdlib>
+#include <string>
 
 #include "target.hpp"
 #include "../common/control.hpp"
 #include "../common/shmframe.hpp"
+#include "../feed/scmc_server.hpp"
 
 namespace t = recam::target;
 
@@ -219,5 +223,66 @@ int recam::cli::clear()
         __atomic_store_n(&lane.publishedNs, 0ull, __ATOMIC_RELEASE);
     }
     printf("{\"ok\": true, \"cleared\": true}\n");
+    return 0;
+}
+
+int recam::cli::haptic(int argc, char** argv)
+{
+    if (geteuid() != 0) {
+        fprintf(stderr, "Must run as root.\n");
+        return 1;
+    }
+    if (argc < 2) {
+        fprintf(stderr, "Usage: recam haptic <0|1> [--control-file <path>]\n");
+        return 2;
+    }
+
+    bool enabled = true;
+    if (!strcmp(argv[1], "1") || !strcmp(argv[1], "true") || !strcmp(argv[1], "on")) {
+        enabled = true;
+    } else if (!strcmp(argv[1], "0") || !strcmp(argv[1], "false") || !strcmp(argv[1], "off")) {
+        enabled = false;
+    } else {
+        fprintf(stderr, "Invalid haptic value: %s (expected 0 or 1)\n", argv[1]);
+        return 2;
+    }
+
+    std::string ctrlPath = recam::ScmcServer::kDefaultHapticControlFile;
+    if (argc == 4 && !strcmp(argv[2], "--control-file")) {
+        ctrlPath = argv[3];
+    } else if (argc != 2) {
+        fprintf(stderr, "Usage: recam haptic <0|1> [--control-file <path>]\n");
+        return 2;
+    }
+
+    const size_t slash = ctrlPath.rfind('/');
+    if (slash != std::string::npos && slash > 0) {
+        const std::string parent = ctrlPath.substr(0, slash);
+        ::mkdir(parent.c_str(), 0755);
+    }
+
+    const std::string tmpPath = ctrlPath + ".tmp";
+    const int fd = ::open(tmpPath.c_str(), O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0644);
+    if (fd < 0) {
+        fprintf(stderr, "recam: open %s failed: %s\n", tmpPath.c_str(), strerror(errno));
+        return 1;
+    }
+    const char* content = enabled ? "1\n" : "0\n";
+    const ssize_t written = ::write(fd, content, 2);
+    ::close(fd);
+    if (written != 2 || ::rename(tmpPath.c_str(), ctrlPath.c_str()) != 0) {
+        fprintf(stderr, "recam: failed to update %s: %s\n", ctrlPath.c_str(), strerror(errno));
+        ::unlink(tmpPath.c_str());
+        return 1;
+    }
+
+    const pid_t feeder = t::find("recam", "feed");
+    int signaledPid = 0;
+    if (feeder > 0 && ::kill(feeder, SIGUSR1) == 0) {
+        signaledPid = static_cast<int>(feeder);
+    }
+
+    printf("{\"ok\": true, \"haptic_sync_enabled\": %s, \"signaled_feeder_pid\": %d}\n",
+           enabled ? "true" : "false", signaledPid);
     return 0;
 }
