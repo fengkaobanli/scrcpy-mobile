@@ -9,7 +9,7 @@ namespace recam {
 
 // "RECAMSHM" little-endian.
 static const uint64_t kShmMagic   = 0x4D48534D41434552ULL;
-static const uint32_t kShmVersion = 9;
+static const uint32_t kShmVersion = 10;
 
 // Lens takeover filter modes written into ShmHeader::lensFilter for hot-switching.
 static const uint32_t kLensFilterAll   = 0;
@@ -102,7 +102,7 @@ struct ShmHeader {
     // Live stream telemetry published by recam feed (for UI status polling).
     volatile uint32_t streamConnected;  // 1 if a TCP sender is currently connected
     volatile uint32_t streamActive;     // 1 if fresh frames/heartbeats are actively arriving
-    volatile uint32_t streamCodec;      // 0 = none, 1 = H.264, 2 = JPEG
+    volatile uint32_t streamCodec;      // 0 = none, 1 = H.264, 2 = JPEG, 3 = RAW_NV12
     volatile uint32_t streamWidth;
     volatile uint32_t streamHeight;
     volatile uint32_t streamFpsX10;     // FPS * 10
@@ -113,6 +113,7 @@ struct ShmHeader {
     volatile uint32_t mirrorHorizontal;       // 0/1 user horizontal mirror (XORed with senderMirror)
     volatile uint32_t senderRotationQuarters; // 0..3 from SCAM v1 header byte 7
     volatile uint32_t senderMirror;           // 0/1 from SCAM v1 header byte 6 bit 2
+    volatile uint32_t streamBitrateKbps;      // Live wire bitrate in kbps
 };
 
 static_assert(sizeof(ShmHeader) <= kShmArenaBase, "header exceeds reserved page");

@@ -256,6 +256,33 @@ object YuvConverter {
     }
 
     /**
+     * Unpacks tightly-packed RAW NV12 (W*H luma plane followed immediately by W*(H/2) interleaved
+     * CbCr plane with zero row padding) into planar I420 [Yuv420Frame].
+     */
+    fun nv12ToYuv420Planar(nv12: ByteArray, width: Int, height: Int): Yuv420Frame {
+        require(width >= 2 && height >= 2 && (width and 1) == 0 && (height and 1) == 0) {
+            "RAW NV12 requires positive even dimensions, got ${width}x${height}"
+        }
+        val ySize = width * height
+        val chromaW = width / 2
+        val chromaH = height / 2
+        val cSize = chromaW * chromaH
+        require(nv12.size >= ySize + cSize * 2) {
+            "RAW NV12 buffer too small: ${nv12.size} < ${ySize + cSize * 2}"
+        }
+
+        val y = nv12.copyOfRange(0, ySize)
+        val u = ByteArray(cSize)
+        val v = ByteArray(cSize)
+        var uvPos = ySize
+        for (i in 0 until cSize) {
+            u[i] = nv12[uvPos++]
+            v[i] = nv12[uvPos++]
+        }
+        return Yuv420Frame(width, height, y, u, v)
+    }
+
+    /**
      * Converts planar YUV 4:2:0 (BT.601 studio range) back to ARGB_8888 pixels.
      */
     fun yuv420PlanarToArgb(frame: Yuv420Frame): IntArray {

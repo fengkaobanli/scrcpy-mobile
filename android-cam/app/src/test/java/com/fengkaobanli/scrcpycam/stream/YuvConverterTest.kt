@@ -195,4 +195,26 @@ class YuvConverterTest {
             assertEquals(0xFFFFFFFF.toInt(), px)
         }
     }
+
+    @Test
+    fun nv12ToYuv420Planar_unpacksTightlyPackedCbCrExact() {
+        val w = 4
+        val h = 4
+        val yExpected = ByteArray(w * h) { (16 + it * 10).toByte() }
+        val uExpected = byteArrayOf(80, 100, 120, 140.toByte())
+        val vExpected = byteArrayOf(200.toByte(), 180.toByte(), 160.toByte(), 90)
+        val nv12 = ByteArray(w * h * 3 / 2)
+        System.arraycopy(yExpected, 0, nv12, 0, yExpected.size)
+        for (i in 0 until 4) {
+            nv12[w * h + i * 2] = uExpected[i]
+            nv12[w * h + i * 2 + 1] = vExpected[i]
+        }
+
+        val planar = YuvConverter.nv12ToYuv420Planar(nv12, w, h)
+        assertEquals(w, planar.width)
+        assertEquals(h, planar.height)
+        assertArrayEquals(yExpected, planar.y)
+        assertArrayEquals(uExpected, planar.u)
+        assertArrayEquals(vExpected, planar.v)
+    }
 }

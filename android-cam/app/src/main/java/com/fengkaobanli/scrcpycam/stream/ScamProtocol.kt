@@ -10,18 +10,18 @@ import java.io.OutputStream
  * Fixed 20-byte header followed by [ScamHeader.payloadLen] bytes:
  * - Bytes 0..3   (4B): ASCII Magic "SCAM" (0x53, 0x43, 0x41, 0x4D)
  * - Byte  4      (1B): version = 0x01
- * - Byte  5      (1B): codec (0x01=H.264 Annex-B, 0x02=JPEG, 0x7F=Heartbeat)
+ * - Byte  5      (1B): codec (0x01=H.264 Annex-B, 0x02=JPEG, 0x03=RAW NV12, 0x7F=Heartbeat)
  * - Byte  6      (1B): flags (bit0=is_keyframe, bit1=is_config, bit2=mirror_horizontal)
  * - Byte  7      (1B): rotation_quarters (0=0°, 1=90°, 2=180°, 3=270° clockwise)
  * - Bytes 8..9   (2B, uint16 BE): width
  * - Bytes 10..11 (2B, uint16 BE): height
  * - Bytes 12..15 (4B, uint32 BE): pts_ms
- * - Bytes 16..19 (4B, uint32 BE): payload_len (0..8_388_608)
+ * - Bytes 16..19 (4B, uint32 BE): payload_len (0..16_777_216)
  */
 object ScamProtocol {
     const val DEFAULT_PORT = 19527
     const val HEADER_SIZE = 20
-    const val MAX_PAYLOAD_LEN = 8_388_608 // 8 MiB hard cap against OOM
+    const val MAX_PAYLOAD_LEN = 16 * 1024 * 1024 // 16 MiB hard cap (supports 1080p RAW NV12 & All-Intra H.264)
     const val IDLE_TIMEOUT_MS = 3_000L
 
     val MAGIC = byteArrayOf(0x53, 0x43, 0x41, 0x4D) // "SCAM"
@@ -29,6 +29,7 @@ object ScamProtocol {
 
     const val CODEC_H264: Byte = 0x01
     const val CODEC_JPEG: Byte = 0x02
+    const val CODEC_RAW_NV12: Byte = 0x03
     const val CODEC_HEARTBEAT: Byte = 0x7F
 
     const val FLAG_KEYFRAME = 0x01
@@ -73,6 +74,7 @@ object ScamProtocol {
         fun codecDisplayName(): String = when (codec) {
             CODEC_H264 -> "H.264"
             CODEC_JPEG -> "JPEG"
+            CODEC_RAW_NV12 -> "RAW NV12"
             CODEC_HEARTBEAT -> "HEARTBEAT"
             else -> "0x${"%02X".format(codec.toInt() and 0xFF)}"
         }
@@ -163,7 +165,7 @@ object ScamProtocol {
         }
 
         val codec = bytes[offset + 5]
-        if (codec != CODEC_H264 && codec != CODEC_JPEG && codec != CODEC_HEARTBEAT) {
+        if (codec != CODEC_H264 && codec != CODEC_JPEG && codec != CODEC_RAW_NV12 && codec != CODEC_HEARTBEAT) {
             throw ProtocolException.UnsupportedCodec(codec.toInt() and 0xFF)
         }
 
@@ -192,6 +194,19 @@ object ScamProtocol {
         val payloadLen = payloadLenUnsigned.toInt()
         if (codec == CODEC_HEARTBEAT && payloadLen != 0) {
             throw ProtocolException.InvalidHeader("Heartbeat packet must have payload_len=0, got $payloadLen")
+        }
+        if (codec == CODEC_RAW_NV12) {
+            if (width < 2 || height < 2 || (width and 1) != 0 || (height and 1) != 0) {
+                throw ProtocolException.InvalidHeader(
+                    "RAW NV12 requires positive even dimensions, got ${width}x${height}"
+                )
+            }
+            val expectedLen = width.toLong() * height.toLong() * 3L / 2L
+            if (payloadLenUnsigned != expectedLen) {
+                throw ProtocolException.InvalidHeader(
+                    "RAW NV12 payload_len mismatch for ${width}x${height}: got $payloadLenUnsigned, expected $expectedLen"
+                )
+            }
         }
 
         return ScamHeader(

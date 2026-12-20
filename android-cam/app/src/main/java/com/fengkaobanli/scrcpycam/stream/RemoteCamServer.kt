@@ -43,6 +43,10 @@ class RemoteCamServer(
 
         val ss = ServerSocket(listenPort, 4, InetAddress.getByName("0.0.0.0")).apply {
             reuseAddress = true
+            try {
+                receiveBufferSize = 4 * 1024 * 1024
+            } catch (_: Throwable) {
+            }
         }
         serverSocket = ss
         Log.i(TAG, "Listening for SCAM v1 stream on 0.0.0.0:$listenPort")
@@ -52,6 +56,10 @@ class RemoteCamServer(
                 try {
                     val client = ss.accept()
                     client.tcpNoDelay = true
+                    try {
+                        client.receiveBufferSize = 4 * 1024 * 1024
+                    } catch (_: Throwable) {
+                    }
                     client.soTimeout = ScamProtocol.IDLE_TIMEOUT_MS.toInt()
                     replaceClient(client)
                 } catch (t: Throwable) {
@@ -131,6 +139,7 @@ class RemoteCamServer(
                     recamBridge?.disconnectForPassthrough()
                 }
 
+                val packetWireBytes = ScamProtocol.HEADER_SIZE + packet.payload.size
                 when (hdr.codec) {
                     ScamProtocol.CODEC_HEARTBEAT -> {
                         frameStore.onHeartbeat()
@@ -152,6 +161,26 @@ class RemoteCamServer(
                                 rotationQuarters = hdr.rotationQuarters,
                                 mirrorHorizontal = hdr.mirrorHorizontal,
                                 jpegBytes = packet.payload,
+                                wireBytes = packetWireBytes,
+                            )
+                        }
+                    }
+
+                    ScamProtocol.CODEC_RAW_NV12 -> {
+                        if (packet.payload.isNotEmpty()) {
+                            val yuv = YuvConverter.nv12ToYuv420Planar(
+                                nv12 = packet.payload,
+                                width = hdr.width,
+                                height = hdr.height,
+                            )
+                            frameStore.publishYuvFrame(
+                                width = yuv.width,
+                                height = yuv.height,
+                                rotationQuarters = hdr.rotationQuarters,
+                                mirrorHorizontal = hdr.mirrorHorizontal,
+                                yuv420 = yuv,
+                                codec = ScamProtocol.CODEC_RAW_NV12,
+                                wireBytes = packetWireBytes,
                             )
                         }
                     }
@@ -181,6 +210,8 @@ class RemoteCamServer(
                                     rotationQuarters = hdr.rotationQuarters,
                                     mirrorHorizontal = hdr.mirrorHorizontal,
                                     yuv420 = yuv,
+                                    codec = ScamProtocol.CODEC_H264,
+                                    wireBytes = packetWireBytes,
                                 )
                             } else if (hdr.isConfig) {
                                 frameStore.onHeartbeat()
@@ -191,6 +222,7 @@ class RemoteCamServer(
                                     rotationQuarters = hdr.rotationQuarters,
                                     mirrorHorizontal = hdr.mirrorHorizontal,
                                     codec = ScamProtocol.CODEC_H264,
+                                    wireBytes = packetWireBytes,
                                 )
                             }
                         } else if (hdr.isConfig) {
@@ -202,6 +234,7 @@ class RemoteCamServer(
                                 rotationQuarters = hdr.rotationQuarters,
                                 mirrorHorizontal = hdr.mirrorHorizontal,
                                 codec = ScamProtocol.CODEC_H264,
+                                wireBytes = packetWireBytes,
                             )
                         }
                     }

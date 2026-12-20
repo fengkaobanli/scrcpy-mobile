@@ -2,6 +2,7 @@
 
 #pragma once
 
+#include <stddef.h>
 #include <stdint.h>
 
 #include "scale.hpp"
@@ -31,11 +32,12 @@ public:
     bool stream_ended() const;
 
     // Stream telemetry for SCAM v1 / Annex-B / FLV.
-    uint32_t stream_codec() const;   // 0=none, 1=H.264, 2=JPEG
+    uint32_t stream_codec() const;   // 0=none, 1=H.264, 2=JPEG, 3=RAW_NV12
     bool     saw_jpeg() const;
     uint64_t last_activity_ns() const;
     uint32_t sender_rotation_quarters() const;
     bool     sender_mirror() const;
+    uint32_t bitrate_kbps() const;
 
     int32_t width()  const { return mWidth; }
     int32_t height() const { return mHeight; }
@@ -48,6 +50,9 @@ private:
     void pump_flv();
     void pump_scam();
     void reset_stream_codec();
+    void stop_media_codec();
+    bool copy_output_buffer(size_t outIndex, int32_t offset, int32_t size,
+                            uint32_t flags, const char* source);
     bool drain_output(const char* source, int64_t timeoutUs = 2000,
                       bool* progressed = nullptr);
     void drain_available();

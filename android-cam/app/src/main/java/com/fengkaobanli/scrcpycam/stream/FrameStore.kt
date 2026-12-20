@@ -65,6 +65,7 @@ data class RecamRuntimeStatus(
     val streamWidth: Int = 0,
     val streamHeight: Int = 0,
     val streamFps: Float = 0f,
+    val streamBitrateKbps: Int = 0,
     val clientIp: String? = null,
     val jpegFallbackWarning: Boolean = false,
     val errorMessage: String? = null,
@@ -124,9 +125,23 @@ data class StreamStatusSnapshot(
     val width: Int = 0,
     val height: Int = 0,
     val fps: Float = 0f,
+    val bitrateKbps: Int = 0,
     val config: VirtualCamConfig = VirtualCamConfig(),
     val recamStatus: RecamRuntimeStatus = RecamRuntimeStatus(),
-)
+) {
+    fun formattedBitrate(): String? = formatBitrateKbps(bitrateKbps)
+
+    companion object {
+        fun formatBitrateKbps(kbps: Int): String? {
+            if (kbps <= 0) return null
+            return if (kbps >= 1000) {
+                String.format(java.util.Locale.US, "%.1f Mbps", kbps / 1000f)
+            } else {
+                "$kbps kbps"
+            }
+        }
+    }
+}
 
 /**
  * Thread-safe repository for the latest decoded remote camera frame, stream liveness,
@@ -155,8 +170,12 @@ class FrameStore(
     @Volatile
     private var currentFps: Float = 0f
 
+    @Volatile
+    private var currentBitrateKbps: Int = 0
+
     private var fpsWindowStartMs: Long = 0L
     private var fpsWindowFrames: Int = 0
+    private var bitrateWindowBytes: Long = 0L
     private val statsLock = Any()
 
     fun getConfig(): VirtualCamConfig = configRef.get()
@@ -173,7 +192,9 @@ class FrameStore(
         synchronized(statsLock) {
             fpsWindowStartMs = lastPacketAtMs
             fpsWindowFrames = 0
+            bitrateWindowBytes = 0L
             currentFps = 0f
+            currentBitrateKbps = 0
         }
         notifyListeners()
     }
@@ -183,6 +204,7 @@ class FrameStore(
         clientAddress = null
         lastPacketAtMs = 0L
         currentFps = 0f
+        currentBitrateKbps = 0
         notifyListeners()
     }
 
@@ -197,6 +219,7 @@ class FrameStore(
         rotationQuarters: Int,
         mirrorHorizontal: Boolean,
         jpegBytes: ByteArray,
+        wireBytes: Int = ScamProtocol.HEADER_SIZE + jpegBytes.size,
     ): RemoteFrame {
         val now = clockMs()
         val seq = frameSeq.incrementAndGet()
@@ -211,7 +234,7 @@ class FrameStore(
             jpegBytes = jpegBytes,
             yuv420 = null,
         )
-        recordFrame(frame, now)
+        recordFrame(frame, now, wireBytes)
         return frame
     }
 
@@ -221,6 +244,8 @@ class FrameStore(
         rotationQuarters: Int,
         mirrorHorizontal: Boolean,
         yuv420: YuvConverter.Yuv420Frame,
+        codec: Byte = ScamProtocol.CODEC_H264,
+        wireBytes: Int = 0,
     ): RemoteFrame {
         val now = clockMs()
         val seq = frameSeq.incrementAndGet()
@@ -231,11 +256,11 @@ class FrameStore(
             height = height,
             senderRotationQuarters = rotationQuarters and 0x03,
             senderMirror = mirrorHorizontal,
-            codec = ScamProtocol.CODEC_H264,
+            codec = codec,
             jpegBytes = null,
             yuv420 = yuv420,
         )
-        recordFrame(frame, now)
+        recordFrame(frame, now, wireBytes)
         return frame
     }
 
@@ -249,6 +274,7 @@ class FrameStore(
         rotationQuarters: Int,
         mirrorHorizontal: Boolean,
         codec: Byte,
+        wireBytes: Int = 0,
     ): RemoteFrame {
         val now = clockMs()
         val seq = frameSeq.incrementAndGet()
@@ -263,11 +289,11 @@ class FrameStore(
             jpegBytes = null,
             yuv420 = null,
         )
-        recordFrame(frame, now)
+        recordFrame(frame, now, wireBytes)
         return frame
     }
 
-    private fun recordFrame(frame: RemoteFrame, now: Long) {
+    private fun recordFrame(frame: RemoteFrame, now: Long, wireBytes: Int = 0) {
         lastPacketAtMs = now
         lastCodec = frame.codec
         latestFrameRef.set(frame)
@@ -276,11 +302,18 @@ class FrameStore(
                 fpsWindowStartMs = now
             }
             fpsWindowFrames++
+            if (wireBytes > 0) {
+                bitrateWindowBytes += wireBytes.toLong()
+            }
             val elapsed = now - fpsWindowStartMs
             if (elapsed >= 1000L) {
                 currentFps = fpsWindowFrames * 1000f / elapsed.toFloat()
+                if (bitrateWindowBytes > 0L) {
+                    currentBitrateKbps = ((bitrateWindowBytes * 8L) / elapsed).toInt()
+                }
                 fpsWindowStartMs = now
                 fpsWindowFrames = 0
+                bitrateWindowBytes = 0L
             }
         }
         notifyListeners()
@@ -312,6 +345,7 @@ class FrameStore(
         val codecStr = when {
             !active -> "NONE"
             lastCodec == ScamProtocol.CODEC_H264 -> "H.264"
+            lastCodec == ScamProtocol.CODEC_RAW_NV12 -> "RAW NV12"
             lastCodec == ScamProtocol.CODEC_JPEG -> "JPEG"
             else -> "CONNECTED"
         }
@@ -325,6 +359,7 @@ class FrameStore(
             width = if (active) (latest?.width ?: 0) else 0,
             height = if (active) (latest?.height ?: 0) else 0,
             fps = if (active) currentFps else 0f,
+            bitrateKbps = if (active) currentBitrateKbps else 0,
             config = configRef.get(),
             recamStatus = recamStatus,
         )

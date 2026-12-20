@@ -352,6 +352,7 @@ object RecamEngineManager {
                 streamWidth = streamBody?.let { extractJsonLong(it, "width")?.toInt() } ?: 0,
                 streamHeight = streamBody?.let { extractJsonLong(it, "height")?.toInt() } ?: 0,
                 streamFps = streamBody?.let { extractJsonDouble(it, "fps")?.toFloat() } ?: 0f,
+                streamBitrateKbps = streamBody?.let { extractJsonLong(it, "bitrate_kbps")?.toInt() } ?: 0,
                 clientIp = ip,
                 jpegFallbackWarning = streamBody?.let { extractJsonBoolean(it, "jpeg_warning") } ?: false,
                 errorMessage = null,

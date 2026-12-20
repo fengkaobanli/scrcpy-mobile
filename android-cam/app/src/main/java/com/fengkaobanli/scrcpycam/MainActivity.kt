@@ -417,13 +417,25 @@ class MainActivity : AppCompatActivity() {
                 R.string.status_service_streaming,
                 snap.clientAddress ?: "iPhone",
             )
-            val metricsText = getString(
-                R.string.stream_metrics_format,
-                codecLabel,
-                snap.width,
-                snap.height,
-                snap.fps,
-            )
+            val bitrateText = snap.formattedBitrate()
+            val metricsText = if (bitrateText != null) {
+                getString(
+                    R.string.stream_metrics_with_bitrate_format,
+                    codecLabel,
+                    snap.width,
+                    snap.height,
+                    snap.fps,
+                    bitrateText,
+                )
+            } else {
+                getString(
+                    R.string.stream_metrics_format,
+                    codecLabel,
+                    snap.width,
+                    snap.height,
+                    snap.fps,
+                )
+            }
             binding.tvStreamMetrics.text = metricsText
             binding.tvStreamMetrics.visibility = View.VISIBLE
 
@@ -433,7 +445,12 @@ class MainActivity : AppCompatActivity() {
             binding.tvPreviewOverlay.text = metricsText
             binding.tvPreviewOverlay.visibility = View.VISIBLE
             if (snap.config.engine == VirtualCamEngine.SYSTEM_RECAM) {
-                binding.tvPreviewPlaceholder.setText(R.string.preview_placeholder_recam_streaming)
+                val placeholderRes = if (snap.codecName == "RAW NV12") {
+                    R.string.preview_placeholder_recam_raw_streaming
+                } else {
+                    R.string.preview_placeholder_recam_streaming
+                }
+                binding.tvPreviewPlaceholder.setText(placeholderRes)
             }
         } else if (snap.clientConnected && !snap.config.enabled) {
             binding.tvServiceStatus.text = getString(

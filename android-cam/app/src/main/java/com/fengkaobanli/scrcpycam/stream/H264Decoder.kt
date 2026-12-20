@@ -105,46 +105,53 @@ class H264Decoder {
             }
 
             var latestFrame: YuvConverter.Yuv420Frame? = null
+            var pendingOut = -1
             var loops = 0
-            while (loops < 4) {
+            while (loops < 8) {
                 loops++
                 val outIndex = mc.dequeueOutputBuffer(bufferInfo, if (loops == 1) 12_000L else 0L)
                 if (outIndex >= 0) {
-                    try {
-                        val image = mc.getOutputImage(outIndex)
-                        if (image != null) {
-                            try {
-                                val crop = image.cropRect
-                                val planes = image.planes
-                                if (planes.size >= 3) {
-                                    latestFrame = YuvConverter.extractYuv420FromPlanes(
-                                        width = crop.width(),
-                                        height = crop.height(),
-                                        yIn = planes[0].buffer,
-                                        yRowStride = planes[0].rowStride,
-                                        yPixelStride = planes[0].pixelStride,
-                                        uIn = planes[1].buffer,
-                                        uRowStride = planes[1].rowStride,
-                                        uPixelStride = planes[1].pixelStride,
-                                        vIn = planes[2].buffer,
-                                        vRowStride = planes[2].rowStride,
-                                        vPixelStride = planes[2].pixelStride,
-                                        cropLeft = crop.left,
-                                        cropTop = crop.top,
-                                    )
-                                }
-                            } finally {
-                                image.close()
-                            }
-                        }
-                    } finally {
-                        mc.releaseOutputBuffer(outIndex, false)
+                    if (pendingOut >= 0) {
+                        mc.releaseOutputBuffer(pendingOut, false)
                     }
+                    pendingOut = outIndex
                 } else if (outIndex == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
                     val fmt = mc.outputFormat
                     Log.i(TAG, "Decoder output format changed: $fmt")
                 } else {
                     break
+                }
+            }
+            if (pendingOut >= 0) {
+                try {
+                    val image = mc.getOutputImage(pendingOut)
+                    if (image != null) {
+                        try {
+                            val crop = image.cropRect
+                            val planes = image.planes
+                            if (planes.size >= 3) {
+                                latestFrame = YuvConverter.extractYuv420FromPlanes(
+                                    width = crop.width(),
+                                    height = crop.height(),
+                                    yIn = planes[0].buffer,
+                                    yRowStride = planes[0].rowStride,
+                                    yPixelStride = planes[0].pixelStride,
+                                    uIn = planes[1].buffer,
+                                    uRowStride = planes[1].rowStride,
+                                    uPixelStride = planes[1].pixelStride,
+                                    vIn = planes[2].buffer,
+                                    vRowStride = planes[2].rowStride,
+                                    vPixelStride = planes[2].pixelStride,
+                                    cropLeft = crop.left,
+                                    cropTop = crop.top,
+                                )
+                            }
+                        } finally {
+                            image.close()
+                        }
+                    }
+                } finally {
+                    mc.releaseOutputBuffer(pendingOut, false)
                 }
             }
             latestFrame
@@ -157,29 +164,49 @@ class H264Decoder {
 
     private fun reconfigure(width: Int, height: Int, sps: ByteArray, pps: ByteArray) {
         releaseCodecOnly()
-        try {
-            val format = MediaFormat.createVideoFormat(MIME_AVC, width, height).apply {
-                setInteger(
-                    MediaFormat.KEY_COLOR_FORMAT,
-                    MediaCodecInfo.CodecCapabilities.COLOR_FormatYUV420Flexible,
-                )
-                setByteBuffer("csd-0", ByteBuffer.wrap(sps))
-                setByteBuffer("csd-1", ByteBuffer.wrap(pps))
+        fun tryStart(lowLatency: Boolean): MediaCodec? {
+            var mc: MediaCodec? = null
+            return try {
+                val format = MediaFormat.createVideoFormat(MIME_AVC, width, height).apply {
+                    setInteger(
+                        MediaFormat.KEY_COLOR_FORMAT,
+                        MediaCodecInfo.CodecCapabilities.COLOR_FormatYUV420Flexible,
+                    )
+                    setInteger(MediaFormat.KEY_MAX_INPUT_SIZE, maxOf(width * height * 3 / 2, 4 * 1024 * 1024))
+                    setByteBuffer("csd-0", ByteBuffer.wrap(sps))
+                    setByteBuffer("csd-1", ByteBuffer.wrap(pps))
+                    if (lowLatency) {
+                        setInteger(MediaFormat.KEY_LOW_LATENCY, 1)
+                        setInteger(MediaFormat.KEY_PRIORITY, 0)
+                        setInteger(MediaFormat.KEY_OPERATING_RATE, 120)
+                    }
+                }
+                mc = MediaCodec.createDecoderByType(MIME_AVC)
+                mc.configure(format, null, null, 0)
+                mc.start()
+                mc
+            } catch (t: Throwable) {
                 try {
-                    setInteger(MediaFormat.KEY_LOW_LATENCY, 1)
+                    mc?.release()
                 } catch (_: Throwable) {
                 }
+                null
             }
-            val mc = MediaCodec.createDecoderByType(MIME_AVC)
-            mc.configure(format, null, null, 0)
-            mc.start()
-            codec = mc
+        }
+
+        val lowLatencyMc = tryStart(lowLatency = true)
+        val started = lowLatencyMc ?: tryStart(lowLatency = false)
+        if (started != null) {
+            codec = started
             configuredWidth = width
             configuredHeight = height
             configured = true
-            Log.i(TAG, "Initialized H.264 MediaCodec decoder ${width}x${height}")
-        } catch (t: Throwable) {
-            Log.e(TAG, "Failed to configure H.264 decoder: ${t.message}")
+            Log.i(
+                TAG,
+                "Initialized H.264 MediaCodec decoder ${width}x${height} (low-latency=${lowLatencyMc != null})",
+            )
+        } else {
+            Log.e(TAG, "Failed to configure H.264 decoder ${width}x${height}")
             releaseCodecOnly()
         }
     }

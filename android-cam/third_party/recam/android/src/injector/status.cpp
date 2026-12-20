@@ -118,15 +118,18 @@ int recam::cli::status()
                static_cast<unsigned long long>(h.detectedBackStreams));
         printf("    \"filtered_out_frames\": %llu,\n",
                static_cast<unsigned long long>(h.filteredOutFrames));
-        const char* codecName = (h.streamCodec == 1) ? "H.264" : (h.streamCodec == 2 ? "JPEG" : "NONE");
+        const char* codecName = (h.streamCodec == 1) ? "H.264"
+            : (h.streamCodec == 2 ? "JPEG" : (h.streamCodec == 3 ? "RAW NV12" : "NONE"));
         char safeIp[40]{};
         memcpy(safeIp, h.clientIp, sizeof(safeIp) - 1);
         safeIp[sizeof(safeIp) - 1] = '\0';
         printf("    \"stream\": { \"connected\": %s, \"active\": %s, \"codec\": \"%s\", "
-               "\"width\": %u, \"height\": %u, \"fps\": %.1f, \"client_ip\": \"%s\", \"jpeg_warning\": %s },\n",
+               "\"width\": %u, \"height\": %u, \"fps\": %.1f, \"bitrate_kbps\": %u, "
+               "\"client_ip\": \"%s\", \"jpeg_warning\": %s },\n",
                yn(h.streamConnected != 0), yn(h.streamActive != 0), codecName,
                h.streamWidth, h.streamHeight,
                static_cast<double>(h.streamFpsX10) / 10.0,
+               h.streamBitrateKbps,
                safeIp, yn(h.jpegWarning != 0));
         // Counters are cumulative; poll twice and difference them for a rate.
         printf("    \"published\": %llu,\n", static_cast<unsigned long long>(h.published));

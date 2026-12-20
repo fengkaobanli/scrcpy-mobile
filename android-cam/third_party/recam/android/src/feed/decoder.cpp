@@ -6,6 +6,7 @@
 #include <media/NdkMediaExtractor.h>
 #include <media/NdkMediaFormat.h>
 
+#include <algorithm>
 #include <dlfcn.h>
 #include <errno.h>
 #include <time.h>
@@ -51,7 +52,8 @@ void start_binder_threadpool_once()
 }
 
 // A stalled decoder must not turn a socket into an unbounded allocation.
-const size_t kMaxBacklog = 8u * 1024 * 1024;
+// Raised to 24 MiB to accommodate 16 MiB single-frame payloads (e.g. 1080p RAW NV12 / All-Intra H.264).
+const size_t kMaxBacklog = 24u * 1024 * 1024;
 
 uint64_t mono_ns()
 {
@@ -87,20 +89,43 @@ struct VideoDecoder::Impl {
     bool                 flvHeader = false;
     unsigned             nalLengthBytes = 0;
     std::vector<uint8_t> buf;              // undecoded wire bytes
+    size_t               bufHead = 0;      // logical read offset in buf (avoids per-packet memmove)
     std::vector<uint8_t> sps, pps;         // csd-0 and csd-1, once seen
     bool                 started = false;  // codec configured and running
     bool                 waitingForIdr = false;
-    uint32_t             streamCodec = 0;  // 0=none, 1=H.264, 2=JPEG
+    uint32_t             streamCodec = 0;  // 0=none, 1=H.264, 2=JPEG, 3=RAW_NV12
     bool                 sawJpeg = false;
     bool                 warnedJpeg = false;
+    bool                 warnedRawSize = false;
     uint32_t             senderRotQuarters = 0;
     bool                 senderMirror = false;
     uint64_t             lastActivityNs = 0;
     int64_t              ptsUs   = 0;
     std::vector<uint8_t> au;               // slices of the picture being assembled
+    std::vector<uint8_t> pktAu;            // reusable scratch buffer for SCAM H.264 packet assembly
     uint64_t qIn = 0, qOut = 0, qImg = 0, lastStatNs = 0;
+    uint64_t wireBytesWindow = 0;
+    uint64_t bitrateWindowStartNs = 0;
+    uint32_t bitrateKbps = 0;
     bool     warnedFit = false;
     bool     warnedBacklog = false;
+
+    size_t buf_size() const { return buf.size() - bufHead; }
+    const uint8_t* buf_data() const { return buf.data() + bufHead; }
+    void buf_consume(size_t n)
+    {
+        bufHead += n;
+        if (bufHead >= buf.size()) {
+            buf.clear();
+            bufHead = 0;
+        } else if ((bufHead >= 1024u * 1024u && bufHead * 2 >= buf.size()) ||
+                   (bufHead >= 256u * 1024u && buf.size() > 8u * 1024u * 1024u)) {
+            const size_t rem = buf.size() - bufHead;
+            memmove(buf.data(), buf.data() + bufHead, rem);
+            buf.resize(rem);
+            bufHead = 0;
+        }
+    }
 };
 
 VideoDecoder::~VideoDecoder() { close(); }
@@ -221,8 +246,12 @@ bool VideoDecoder::open_stream(int fd)
     fcntl(fd, F_SETFL, (fl < 0 ? 0 : fl) | O_NONBLOCK);
 
     mIntervalUs = 33333;   // no VUI in most streams; the sender paces anyway
-    d->lastActivityNs = mono_ns();
-    KITTY_LOGI("decoder: reading H.264 (SCAM v1, Annex-B, or FLV), waiting for SPS/PPS");
+    const uint64_t now = mono_ns();
+    d->lastActivityNs = now;
+    d->bitrateWindowStartNs = now;
+    d->lastStatNs = now;
+    d->buf.reserve(2u * 1024 * 1024);
+    KITTY_LOGI("decoder: reading SCAM v1 (H.264 / RAW NV12 / JPEG), Annex-B, or FLV");
     return true;
 }
 
@@ -246,7 +275,12 @@ uint64_t VideoDecoder::last_activity_ns() const
     return mImpl ? mImpl->lastActivityNs : 0ull;
 }
 
-void VideoDecoder::reset_stream_codec()
+uint32_t VideoDecoder::bitrate_kbps() const
+{
+    return mImpl ? mImpl->bitrateKbps : 0u;
+}
+
+void VideoDecoder::stop_media_codec()
 {
     Impl* d = mImpl;
     if (!d) return;
@@ -257,10 +291,17 @@ void VideoDecoder::reset_stream_codec()
     }
     d->started = false;
     d->inputEos = false;
+    d->au.clear();
+}
+
+void VideoDecoder::reset_stream_codec()
+{
+    Impl* d = mImpl;
+    if (!d) return;
+    stop_media_codec();
     d->frameReady = false;
     d->formatSeen = false;
     d->formatReady = false;
-    d->au.clear();
     d->waitingForIdr = true;
 }
 
@@ -285,28 +326,52 @@ bool VideoDecoder::start_codec_from_csd()
     csd0.insert(csd0.end(), d->sps.begin(), d->sps.end());
     csd1.insert(csd1.end(), d->pps.begin(), d->pps.end());
 
-    AMediaFormat* fmt = AMediaFormat_new();
-    AMediaFormat_setString(fmt, AMEDIAFORMAT_KEY_MIME, "video/avc");
-    AMediaFormat_setInt32(fmt, AMEDIAFORMAT_KEY_WIDTH,  mWidth);
-    AMediaFormat_setInt32(fmt, AMEDIAFORMAT_KEY_HEIGHT, mHeight);
-    // Default input buffers are far too small for a 1080p IDR, which would be dropped.
-    AMediaFormat_setInt32(fmt, AMEDIAFORMAT_KEY_MAX_INPUT_SIZE, mWidth * mHeight * 3 / 2);
-    AMediaFormat_setBuffer(fmt, "csd-0", csd0.data(), csd0.size());
-    AMediaFormat_setBuffer(fmt, "csd-1", csd1.data(), csd1.size());
+    auto configure_codec = [&](bool lowLatency) -> bool {
+        AMediaFormat* fmt = AMediaFormat_new();
+        AMediaFormat_setString(fmt, AMEDIAFORMAT_KEY_MIME, "video/avc");
+        AMediaFormat_setInt32(fmt, AMEDIAFORMAT_KEY_WIDTH,  mWidth);
+        AMediaFormat_setInt32(fmt, AMEDIAFORMAT_KEY_HEIGHT, mHeight);
+        // Ensure input buffers can hold high-bitrate 1080p All-Intra IDR frames without dropping.
+        const int32_t maxInput = std::max<int32_t>(mWidth * mHeight * 3 / 2, 4 * 1024 * 1024);
+        AMediaFormat_setInt32(fmt, AMEDIAFORMAT_KEY_MAX_INPUT_SIZE, maxInput);
+        AMediaFormat_setBuffer(fmt, "csd-0", csd0.data(), csd0.size());
+        AMediaFormat_setBuffer(fmt, "csd-1", csd1.data(), csd1.size());
+        if (lowLatency) {
+            // Avoid Codec2 default 4~8 frame buffering on Snapdragon 8 Elite.
+            AMediaFormat_setInt32(fmt, "low-latency", 1);
+            AMediaFormat_setInt32(fmt, "priority", 0);
+            AMediaFormat_setInt32(fmt, "operating-rate", 120);
+        }
 
-    d->codec = AMediaCodec_createDecoderByType("video/avc");
-    if (!d->codec ||
-        AMediaCodec_configure(d->codec, fmt, nullptr, nullptr, 0) != AMEDIA_OK ||
-        AMediaCodec_start(d->codec) != AMEDIA_OK) {
-        KITTY_LOGE("decoder: could not start a decoder for the stream");
+        AMediaCodec* mc = AMediaCodec_createDecoderByType("video/avc");
+        const bool ok = mc &&
+            AMediaCodec_configure(mc, fmt, nullptr, nullptr, 0) == AMEDIA_OK &&
+            AMediaCodec_start(mc) == AMEDIA_OK;
         AMediaFormat_delete(fmt);
-        d->ended = true;
+        if (ok) {
+            d->codec = mc;
+            return true;
+        }
+        if (mc) {
+            AMediaCodec_delete(mc);
+        }
         return false;
+    };
+
+    bool lowLatencyUsed = configure_codec(true);
+    if (!lowLatencyUsed) {
+        KITTY_LOGW("decoder: low-latency MediaCodec configure failed for %dx%d; falling back to standard config",
+                   mWidth, mHeight);
+        if (!configure_codec(false)) {
+            KITTY_LOGE("decoder: could not start a decoder for the stream");
+            d->ended = true;
+            return false;
+        }
     }
-    AMediaFormat_delete(fmt);
 
     d->started = true;
-    KITTY_LOGI("decoder: stream is video/avc %dx%d", mWidth, mHeight);
+    KITTY_LOGI("decoder: stream is video/avc %dx%d (low-latency=%s)",
+               mWidth, mHeight, lowLatencyUsed ? "on" : "fallback");
     return true;
 }
 
@@ -353,13 +418,25 @@ bool VideoDecoder::pump_stream()
     Impl* d = mImpl;
     if (d->started) drain_available();
 
-    uint8_t chunk[65536];
-    for (int i = 0; i < 8 && !d->readClosed; i++) {
-        const ssize_t n = ::read(d->sock, chunk, sizeof(chunk));
+    constexpr size_t kReadChunk = 256u * 1024u;
+    constexpr size_t kMaxReadPerPump = 4u * 1024u * 1024u;
+    size_t totalRead = 0;
+    while (totalRead < kMaxReadPerPump && !d->readClosed &&
+           d->buf_size() + d->au.size() < kMaxBacklog) {
+        if (d->bufHead > 0 && d->bufHead == d->buf.size()) {
+            d->buf.clear();
+            d->bufHead = 0;
+        }
+        const size_t prevSize = d->buf.size();
+        d->buf.resize(prevSize + kReadChunk);
+        const ssize_t n = ::read(d->sock, d->buf.data() + prevSize, kReadChunk);
         if (n > 0) {
-            d->buf.insert(d->buf.end(), chunk, chunk + n);
+            d->buf.resize(prevSize + static_cast<size_t>(n));
+            totalRead += static_cast<size_t>(n);
+            d->wireBytesWindow += static_cast<uint64_t>(n);
             continue;
         }
+        d->buf.resize(prevSize);
         if (n == 0) { d->readClosed = true; d->eofNs = mono_ns(); break; }
         if (errno == EINTR) continue;
         if (errno != EAGAIN && errno != EWOULDBLOCK) {
@@ -369,18 +446,33 @@ bool VideoDecoder::pump_stream()
         break;
     }
 
-    if (!d->transport && d->buf.size() >= 4) {
-        if (!memcmp(d->buf.data(), "SCAM", 4)) {
+    const uint64_t readNowNs = mono_ns();
+    if (d->bitrateWindowStartNs == 0) {
+        d->bitrateWindowStartNs = readNowNs;
+    } else {
+        const uint64_t elapsedNs = readNowNs - d->bitrateWindowStartNs;
+        const uint64_t minWindowNs = (d->bitrateKbps == 0) ? 500000000ull : 1000000000ull;
+        if (elapsedNs >= minWindowNs) {
+            d->bitrateKbps = static_cast<uint32_t>(
+                (d->wireBytesWindow * 8000000ull) / elapsedNs);
+            d->wireBytesWindow = 0;
+            d->bitrateWindowStartNs = readNowNs;
+        }
+    }
+
+    if (!d->transport && d->buf_size() >= 4) {
+        const uint8_t* p = d->buf_data();
+        if (!memcmp(p, "SCAM", 4)) {
             d->transport = 3;
             KITTY_LOGI("decoder: detected SCAM v1 stream transport");
-        } else if (!memcmp(d->buf.data(), "FLV", 3)) {
+        } else if (!memcmp(p, "FLV", 3)) {
             d->transport = 2;
-        } else if (d->buf[0] == 0) {
+        } else if (p[0] == 0) {
             d->transport = 1;
             d->streamCodec = 1;
         } else {
             KITTY_LOGE("decoder: unsupported transport (magic=0x%02x%02x%02x%02x)",
-                       d->buf[0], d->buf[1], d->buf[2], d->buf[3]);
+                       p[0], p[1], p[2], p[3]);
             d->ended = true;
         }
     }
@@ -390,8 +482,11 @@ bool VideoDecoder::pump_stream()
     if (d->ended) return d->frameReady;
 
     if (d->readClosed) {
-        if (!d->started) { d->ended = true; return false; }
-        if (d->buf.empty() && d->au.empty() && !d->inputEos) {
+        if (!d->started) {
+            if (d->buf_size() == 0) d->ended = true;
+            return d->frameReady;
+        }
+        if (d->buf_size() == 0 && d->au.empty() && !d->inputEos) {
             const ssize_t slot = AMediaCodec_dequeueInputBuffer(d->codec, 0);
             if (slot >= 0) {
                 if (AMediaCodec_queueInputBuffer(d->codec, slot, 0, 0, d->ptsUs,
@@ -406,26 +501,30 @@ bool VideoDecoder::pump_stream()
     }
 
     // Do not discard reference pictures and then continue a dependent stream.
-    if (d->buf.size() + d->au.size() > kMaxBacklog) {
+    if (d->buf_size() + d->au.size() > kMaxBacklog) {
         if (!d->warnedBacklog) {
             d->warnedBacklog = true;
-            KITTY_LOGW("decoder: %zu bytes backed up; closing stream for a fresh connection", d->buf.size() + d->au.size());
+            KITTY_LOGW("decoder: %zu bytes backed up; closing stream for a fresh connection",
+                       d->buf_size() + d->au.size());
         }
         d->ended = true;
         return d->frameReady;
     }
 
-    if (!d->started) return false;
-
-    drain_available();
+    if (d->started) {
+        drain_available();
+    }
 
     const uint64_t nowNs = mono_ns();
-    if (nowNs - d->lastStatNs > 5ull * 1000 * 1000 * 1000) {
+    if ((d->started || d->streamCodec == 3) && nowNs - d->lastStatNs > 5ull * 1000 * 1000 * 1000) {
         d->lastStatNs = nowNs;
-        KITTY_LOGI("decoder: stream pictures in=%llu out=%llu shown=%llu, %zu bytes queued",
+        const char* cname = (d->streamCodec == 1) ? "H.264"
+            : (d->streamCodec == 3 ? "RAW_NV12" : (d->streamCodec == 2 ? "JPEG" : "NONE"));
+        KITTY_LOGI("decoder: [%s %dx%d %u kbps] in=%llu out=%llu shown=%llu, %zu bytes queued",
+                   cname, mWidth, mHeight, d->bitrateKbps,
                    static_cast<unsigned long long>(d->qIn),
                    static_cast<unsigned long long>(d->qOut),
-                   static_cast<unsigned long long>(d->qImg), d->buf.size());
+                   static_cast<unsigned long long>(d->qImg), d->buf_size());
     }
     return d->frameReady;
 }
@@ -435,9 +534,11 @@ void VideoDecoder::pump_annexb()
     Impl* d = mImpl;
     // Keep the tail: a start code may be split across two reads.
     size_t pos = 0, consumed = 0;
+    const uint8_t* data = d->buf_data();
+    const size_t avail = d->buf_size();
     h264::Nal nal;
-    while (h264::next_nal(d->buf.data(), d->buf.size(), &pos, &nal)) {
-        if (pos >= d->buf.size() && !d->readClosed) break;   // last NAL may be incomplete
+    while (h264::next_nal(data, avail, &pos, &nal)) {
+        if (pos >= avail && !d->readClosed) break;   // last NAL may be incomplete
 
         if (nal.type == h264::kNalSps) {
             const bool changed = d->sps.size() != nal.size ||
@@ -485,10 +586,10 @@ void VideoDecoder::pump_annexb()
     }
 
     if (consumed) {
-        d->buf.erase(d->buf.begin(), d->buf.begin() + consumed);
+        d->buf_consume(consumed);
     }
 
-    if (d->readClosed && d->buf.empty() && d->started && !d->au.empty()) {
+    if (d->readClosed && d->buf_size() == 0 && d->started && !d->au.empty()) {
         drain_available();
         queue_au();
     }
@@ -498,9 +599,10 @@ void VideoDecoder::pump_scam()
 {
     Impl* d = mImpl;
     constexpr size_t kScamHeaderSize = 20;
-    constexpr uint32_t kMaxScamPayload = 8u * 1024 * 1024;
+    constexpr uint32_t kMaxScamPayload = 16u * 1024 * 1024;
     constexpr uint8_t kCodecH264 = 0x01;
     constexpr uint8_t kCodecJpeg = 0x02;
+    constexpr uint8_t kCodecRawNv12 = 0x03;
     constexpr uint8_t kCodecHeartbeat = 0x7F;
 
     if (!d->au.empty() && d->started) {
@@ -508,9 +610,21 @@ void VideoDecoder::pump_scam()
         if (!queue_au()) return;
     }
 
+    const uint8_t* const base = d->buf_data();
+    const size_t avail = d->buf_size();
     size_t consumed = 0;
-    while (d->buf.size() - consumed >= kScamHeaderSize && !d->ended) {
-        const uint8_t* hdr = d->buf.data() + consumed;
+
+    // Coalesce multiple queued RAW NV12 frames so we only memcpy the newest frame.
+    bool     hasLatestRaw = false;
+    size_t   latestRawOffset = 0;
+    uint32_t latestRawLen = 0;
+    uint16_t latestRawW = 0;
+    uint16_t latestRawH = 0;
+    uint8_t  latestRawRotQ = 0;
+    bool     latestRawMirror = false;
+
+    while (avail - consumed >= kScamHeaderSize && !d->ended) {
+        const uint8_t* hdr = base + consumed;
         if (memcmp(hdr, "SCAM", 4) != 0 || hdr[4] != 0x01) {
             KITTY_LOGE("decoder: invalid SCAM header (magic=%02x%02x%02x%02x ver=%u); closing",
                        hdr[0], hdr[1], hdr[2], hdr[3], hdr[4]);
@@ -520,17 +634,19 @@ void VideoDecoder::pump_scam()
         const uint8_t codec = hdr[5];
         const uint8_t flags = hdr[6];
         const uint8_t rotQ  = hdr[7] & 0x03u;
+        const uint16_t pktW = (static_cast<uint16_t>(hdr[8]) << 8) | static_cast<uint16_t>(hdr[9]);
+        const uint16_t pktH = (static_cast<uint16_t>(hdr[10]) << 8) | static_cast<uint16_t>(hdr[11]);
         const uint32_t payloadLen =
             (static_cast<uint32_t>(hdr[16]) << 24) |
             (static_cast<uint32_t>(hdr[17]) << 16) |
             (static_cast<uint32_t>(hdr[18]) << 8) |
             static_cast<uint32_t>(hdr[19]);
         if (payloadLen > kMaxScamPayload) {
-            KITTY_LOGE("decoder: SCAM payload length %u exceeds limit; closing", payloadLen);
+            KITTY_LOGE("decoder: SCAM payload length %u exceeds 16 MiB limit; closing", payloadLen);
             d->ended = true;
             break;
         }
-        if (d->buf.size() - consumed < kScamHeaderSize + payloadLen) {
+        if (avail - consumed < kScamHeaderSize + payloadLen) {
             break;  // Wait for rest of packet
         }
 
@@ -546,14 +662,64 @@ void VideoDecoder::pump_scam()
             d->sawJpeg = true;
             if (!d->warnedJpeg) {
                 d->warnedJpeg = true;
-                KITTY_LOGW("decoder: received SCAM JPEG frame; please switch iOS sender to H.264 mode");
+                KITTY_LOGW("decoder: received SCAM JPEG frame; please switch iOS sender to H.264 or RAW NV12 mode");
             }
+            consumed += kScamHeaderSize + payloadLen;
+            continue;
+        }
+        if (codec == kCodecRawNv12) {
+            const bool validDims = pktW >= 2 && pktH >= 2 && ((pktW | pktH) & 1u) == 0;
+            const uint64_t expectedLen = validDims
+                ? (static_cast<uint64_t>(pktW) * static_cast<uint64_t>(pktH) * 3ull) / 2ull
+                : 0ull;
+            if (!validDims || static_cast<uint64_t>(payloadLen) != expectedLen) {
+                if (!d->warnedRawSize) {
+                    d->warnedRawSize = true;
+                    KITTY_LOGW("decoder: invalid SCAM RAW NV12 packet (%ux%u, payload=%u, expected=%llu); skipping",
+                               pktW, pktH, payloadLen, static_cast<unsigned long long>(expectedLen));
+                }
+                consumed += kScamHeaderSize + payloadLen;
+                continue;
+            }
+            d->warnedRawSize = false;
+            if (d->codec || d->started) {
+                KITTY_LOGI("decoder: switching from H.264 MediaCodec to RAW NV12 zero-decode passthrough");
+                stop_media_codec();
+                d->sps.clear();
+                d->pps.clear();
+                d->waitingForIdr = true;
+            }
+            if (d->streamCodec != 3 || mWidth != pktW || mHeight != pktH) {
+                KITTY_LOGI("decoder: SCAM RAW NV12 zero-decode passthrough %ux%u (%u bytes/frame)",
+                           pktW, pktH, payloadLen);
+            }
+            hasLatestRaw = true;
+            latestRawOffset = consumed + kScamHeaderSize;
+            latestRawLen = payloadLen;
+            latestRawW = pktW;
+            latestRawH = pktH;
+            latestRawRotQ = rotQ;
+            latestRawMirror = (flags & 0x04u) != 0;
+            d->streamCodec = 3;
+            d->sawJpeg = false;
+            mWidth = pktW;
+            mHeight = pktH;
+            d->qIn++;
+            d->qOut++;
             consumed += kScamHeaderSize + payloadLen;
             continue;
         }
         if (codec != kCodecH264) {
             consumed += kScamHeaderSize + payloadLen;
             continue;
+        }
+
+        if (d->streamCodec == 3 || hasLatestRaw) {
+            KITTY_LOGI("decoder: switching from RAW NV12 to H.264 MediaCodec");
+            hasLatestRaw = false;
+            d->frameReady = false;
+            d->formatSeen = false;
+            d->formatReady = false;
         }
 
         d->streamCodec = 1;
@@ -564,7 +730,7 @@ void VideoDecoder::pump_scam()
         // Parse all Annex-B NAL units in this SCAM packet.
         bool hasIdr = false;
         bool hasVcl = false;
-        std::vector<uint8_t> pktAu;
+        d->pktAu.clear();
         size_t pos = 0;
         h264::Nal nal{};
         static const uint8_t kStart[4] = { 0, 0, 0, 1 };
@@ -593,8 +759,8 @@ void VideoDecoder::pump_scam()
             } else {
                 if (nal.type == 5) hasIdr = true;
                 if (h264::is_vcl(nal.type)) hasVcl = true;
-                pktAu.insert(pktAu.end(), kStart, kStart + 4);
-                pktAu.insert(pktAu.end(), nal.data, nal.data + nal.size);
+                d->pktAu.insert(d->pktAu.end(), kStart, kStart + 4);
+                d->pktAu.insert(d->pktAu.end(), nal.data, nal.data + nal.size);
             }
         }
 
@@ -602,7 +768,7 @@ void VideoDecoder::pump_scam()
             if (!start_codec_from_csd()) break;
         }
 
-        if (d->started && hasVcl && !pktAu.empty()) {
+        if (d->started && hasVcl && !d->pktAu.empty()) {
             if (d->waitingForIdr) {
                 if (!hasIdr) {
                     consumed += kScamHeaderSize + payloadLen;
@@ -610,10 +776,10 @@ void VideoDecoder::pump_scam()
                 }
                 d->waitingForIdr = false;
             }
-            d->au = std::move(pktAu);
+            d->au.swap(d->pktAu);
             drain_available();
             if (!queue_au()) {
-                // Keep packet unconsumed? d->au holds it, so consume wire bytes and retry on next pump.
+                // d->au holds the picture, so consume wire bytes and retry on next pump.
                 consumed += kScamHeaderSize + payloadLen;
                 break;
             }
@@ -623,8 +789,29 @@ void VideoDecoder::pump_scam()
         consumed += kScamHeaderSize + payloadLen;
     }
 
+    if (hasLatestRaw) {
+        d->streamCodec = 3;
+        d->sawJpeg = false;
+        d->senderRotQuarters = latestRawRotQ;
+        d->senderMirror = latestRawMirror;
+        mWidth = latestRawW;
+        mHeight = latestRawH;
+        d->outStride = latestRawW;
+        d->outSliceHeight = latestRawH;
+        d->outColor = kColorYuv420SemiPlanar;
+        d->cropLeft = 0;
+        d->cropTop = 0;
+        d->cropRight = latestRawW - 1;
+        d->cropBottom = latestRawH - 1;
+        d->formatSeen = true;
+        d->formatReady = true;
+        d->frame.resize(latestRawLen);
+        memcpy(d->frame.data(), base + latestRawOffset, latestRawLen);
+        d->frameReady = true;
+    }
+
     if (consumed) {
-        d->buf.erase(d->buf.begin(), d->buf.begin() + consumed);
+        d->buf_consume(consumed);
     }
 }
 
@@ -636,7 +823,7 @@ void VideoDecoder::pump_flv()
         d->ended = true;
     };
     auto discard = [&](size_t n) {
-        d->buf.erase(d->buf.begin(), d->buf.begin() + n);
+        d->buf_consume(n);
     };
     if (!d->au.empty()) {
         drain_available();
@@ -644,7 +831,7 @@ void VideoDecoder::pump_flv()
     }
     if (!d->flvHeader) {
         size_t n = 0;
-        const auto r = flv::header(d->buf.data(), d->buf.size(), n);
+        const auto r = flv::header(d->buf_data(), d->buf_size(), n);
         if (r != flv::Result::Ready) {
             if (r == flv::Result::Invalid || d->readClosed) invalid();
             return;
@@ -652,9 +839,9 @@ void VideoDecoder::pump_flv()
         discard(n);
         d->flvHeader = true;
     }
-    while (!d->buf.empty() && !d->ended) {
+    while (d->buf_size() > 0 && !d->ended) {
         flv::Tag tag{};
-        const auto r = flv::tag(d->buf.data(), d->buf.size(), tag);
+        const auto r = flv::tag(d->buf_data(), d->buf_size(), tag);
         if (r != flv::Result::Ready) {
             if (r == flv::Result::Invalid || d->readClosed) invalid();
             return;
@@ -780,6 +967,29 @@ bool VideoDecoder::update_output_format(const char* source)
     return d->formatReady;
 }
 
+bool VideoDecoder::copy_output_buffer(size_t outIndex, int32_t bufOffset, int32_t bufSize,
+                                      uint32_t flags, const char* source)
+{
+    Impl* d = mImpl;
+    size_t bytes = 0;
+    uint8_t* data = AMediaCodec_getOutputBuffer(d->codec, outIndex, &bytes);
+    const size_t offset = bufOffset >= 0 ? static_cast<size_t>(bufOffset) : bytes;
+    const size_t size = bufSize > 0 ? static_cast<size_t>(bufSize) : 0;
+    const bool validRange = data && offset <= bytes && size > 0 && size <= bytes - offset;
+    if (validRange) {
+        d->frame.resize(size);
+        memcpy(d->frame.data(), data + offset, size);
+        d->frameReady = true;
+        return true;
+    }
+    if (!d->warnedOutput && !(flags & AMEDIACODEC_BUFFER_FLAG_END_OF_STREAM)) {
+        d->warnedOutput = true;
+        KITTY_LOGE("decoder: %s returned an invalid output range (%d+%d of %zu)",
+                   source, bufOffset, bufSize, bytes);
+    }
+    return false;
+}
+
 bool VideoDecoder::drain_output(const char* source, int64_t timeoutUs, bool* progressed)
 {
     Impl* d = mImpl;
@@ -797,22 +1007,7 @@ bool VideoDecoder::drain_output(const char* source, int64_t timeoutUs, bool* pro
     if (d->sock >= 0 && (info.flags & AMEDIACODEC_BUFFER_FLAG_END_OF_STREAM)) d->ended = true;
     if (!d->formatSeen) update_output_format(source);
 
-    size_t bytes = 0;
-    uint8_t* data = AMediaCodec_getOutputBuffer(d->codec, static_cast<size_t>(out), &bytes);
-    const size_t offset = info.offset >= 0 ? static_cast<size_t>(info.offset) : bytes;
-    const size_t size = info.size > 0 ? static_cast<size_t>(info.size) : 0;
-    const bool validRange = data && offset <= bytes && size > 0 && size <= bytes - offset;
-    bool copied = false;
-    if (validRange) {
-        d->frame.assign(data + offset, data + offset + size);
-        d->frameReady = true;
-        copied = true;
-    } else if (!d->warnedOutput && !(info.flags & AMEDIACODEC_BUFFER_FLAG_END_OF_STREAM)) {
-        d->warnedOutput = true;
-        KITTY_LOGE("decoder: %s returned an invalid output range (%d+%d of %zu)",
-                   source, info.offset, info.size, bytes);
-    }
-
+    const bool copied = copy_output_buffer(static_cast<size_t>(out), info.offset, info.size, info.flags, source);
     AMediaCodec_releaseOutputBuffer(d->codec, static_cast<size_t>(out), false);
     d->qOut++;
     return copied;
@@ -820,12 +1015,47 @@ bool VideoDecoder::drain_output(const char* source, int64_t timeoutUs, bool* pro
 
 void VideoDecoder::drain_available()
 {
-    // Bound work under an unusually deep output queue. Only the newest copied
-    // output is exposed to the caller; every codec buffer is released promptly.
+    Impl* d = mImpl;
+    if (!d || !d->codec) return;
+
+    // Release superseded decoder frames without paying a multi-megabyte memcpy.
+    // Only the newest ready output frame is copied into d->frame.
+    ssize_t pendingOut = -1;
+    AMediaCodecBufferInfo pendingInfo{};
+
     for (int i = 0; i < 64; ++i) {
-        bool progressed = false;
-        drain_output("stream", 0, &progressed);
-        if (!progressed) break;
+        AMediaCodecBufferInfo info{};
+        const ssize_t out = AMediaCodec_dequeueOutputBuffer(d->codec, &info, 0);
+        if (out == AMEDIACODEC_INFO_OUTPUT_FORMAT_CHANGED) {
+            if (pendingOut >= 0) {
+                AMediaCodec_releaseOutputBuffer(d->codec, static_cast<size_t>(pendingOut), false);
+                d->qOut++;
+                pendingOut = -1;
+            }
+            d->frameReady = false;
+            update_output_format("stream");
+            continue;
+        }
+        if (out < 0) break;
+
+        if (pendingOut >= 0) {
+            AMediaCodec_releaseOutputBuffer(d->codec, static_cast<size_t>(pendingOut), false);
+            d->qOut++;
+        }
+        pendingOut = out;
+        pendingInfo = info;
+        if (d->sock >= 0 && (info.flags & AMEDIACODEC_BUFFER_FLAG_END_OF_STREAM)) {
+            d->ended = true;
+        }
+        if (!d->formatSeen) {
+            update_output_format("stream");
+        }
+    }
+
+    if (pendingOut >= 0) {
+        copy_output_buffer(static_cast<size_t>(pendingOut), pendingInfo.offset, pendingInfo.size, pendingInfo.flags, "stream");
+        AMediaCodec_releaseOutputBuffer(d->codec, static_cast<size_t>(pendingOut), false);
+        d->qOut++;
     }
 }
 

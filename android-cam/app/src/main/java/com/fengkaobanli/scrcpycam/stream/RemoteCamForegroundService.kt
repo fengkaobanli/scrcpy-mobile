@@ -350,6 +350,7 @@ class RemoteCamForegroundService : Service() {
                 width = recam.streamWidth,
                 height = recam.streamHeight,
                 fps = recam.streamFps,
+                bitrateKbps = recam.streamBitrateKbps,
                 config = cfg,
                 recamStatus = recam,
             )
@@ -471,14 +472,26 @@ class RemoteCamForegroundService : Service() {
             LensFilterMode.BACK_ONLY -> getString(R.string.lens_back)
         }
 
+        val bitrateText = snap.formattedBitrate()
         val title = if (snap.streamActive) {
-            getString(
-                R.string.notif_title_streaming,
-                codecLabel,
-                snap.fps,
-                snap.width,
-                snap.height,
-            )
+            if (bitrateText != null) {
+                getString(
+                    R.string.notif_title_streaming_with_bitrate,
+                    codecLabel,
+                    snap.fps,
+                    bitrateText,
+                    snap.width,
+                    snap.height,
+                )
+            } else {
+                getString(
+                    R.string.notif_title_streaming,
+                    codecLabel,
+                    snap.fps,
+                    snap.width,
+                    snap.height,
+                )
+            }
         } else {
             getString(R.string.notif_title_ready, engineShort, ips)
         }

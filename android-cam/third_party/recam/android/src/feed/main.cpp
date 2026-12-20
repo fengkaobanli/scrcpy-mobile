@@ -116,6 +116,9 @@ static int open_tcp_listener(uint32_t bindAddrHostOrder, uint16_t port, const ch
 
     int on = 1;
     setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &on, sizeof(on));
+    // Advertise a large TCP receive window before listen/accept for high-bitrate H.264 & RAW NV12.
+    int rcvBuf = 8 * 1024 * 1024;
+    setsockopt(fd, SOL_SOCKET, SO_RCVBUF, &rcvBuf, sizeof(rcvBuf));
 
     sockaddr_in a{};
     a.sin_family      = AF_INET;
@@ -161,16 +164,21 @@ static bool accept_from(int listenFd, const char* sourceName)
 
     int one = 1;
     setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &one, sizeof(one));
+    int rcvBuf = 8 * 1024 * 1024;
+    setsockopt(fd, SOL_SOCKET, SO_RCVBUF, &rcvBuf, sizeof(rcvBuf));
+    int actualRcvBuf = 0;
+    socklen_t actualLen = sizeof(actualRcvBuf);
+    getsockopt(fd, SOL_SOCKET, SO_RCVBUF, &actualRcvBuf, &actualLen);
 
     char ipBuf[40] = {0};
     inet_ntop(AF_INET, &peer.sin_addr, ipBuf, sizeof(ipBuf));
     if (g_streamLive) {
-        KITTY_LOGI("feed: replacing existing sender (%s) with new %s sender %s",
-                   g_clientIp[0] ? g_clientIp : "?", sourceName, ipBuf);
+        KITTY_LOGI("feed: replacing existing sender (%s) with new %s sender %s (SO_RCVBUF=%d)",
+                   g_clientIp[0] ? g_clientIp : "?", sourceName, ipBuf, actualRcvBuf);
         g_stream.close();
         g_streamLive = false;
     } else {
-        KITTY_LOGI("feed: %s sender connected from %s", sourceName, ipBuf);
+        KITTY_LOGI("feed: %s sender connected from %s (SO_RCVBUF=%d)", sourceName, ipBuf, actualRcvBuf);
     }
 
     strncpy(g_clientIp, ipBuf, sizeof(g_clientIp) - 1);
@@ -465,6 +473,7 @@ static Outcome attach_and_feed()
         __atomic_store_n(&h->streamWidth, g_streamLive ? static_cast<uint32_t>(g_stream.width()) : 0u, __ATOMIC_RELEASE);
         __atomic_store_n(&h->streamHeight, g_streamLive ? static_cast<uint32_t>(g_stream.height()) : 0u, __ATOMIC_RELEASE);
         __atomic_store_n(&h->streamFpsX10, streamActiveNow ? currentFpsX10 : 0u, __ATOMIC_RELEASE);
+        __atomic_store_n(&h->streamBitrateKbps, streamActiveNow ? g_stream.bitrate_kbps() : 0u, __ATOMIC_RELEASE);
         __atomic_store_n(&h->jpegWarning, (g_streamLive && g_stream.saw_jpeg()) ? 1u : 0u, __ATOMIC_RELEASE);
         __atomic_store_n(&h->senderRotationQuarters, g_streamLive ? g_stream.sender_rotation_quarters() : 0u, __ATOMIC_RELEASE);
         __atomic_store_n(&h->senderMirror, (g_streamLive && g_stream.sender_mirror()) ? 1u : 0u, __ATOMIC_RELEASE);
@@ -567,6 +576,7 @@ static Outcome attach_and_feed()
         __atomic_store_n(&h->streamConnected, 0u, __ATOMIC_RELEASE);
         __atomic_store_n(&h->streamActive, 0u, __ATOMIC_RELEASE);
         __atomic_store_n(&h->streamFpsX10, 0u, __ATOMIC_RELEASE);
+        __atomic_store_n(&h->streamBitrateKbps, 0u, __ATOMIC_RELEASE);
         __atomic_store_n(&h->jpegWarning, 0u, __ATOMIC_RELEASE);
         h->clientIp[0] = '\0';
     }

@@ -154,4 +154,71 @@ class RecamBridgeAndFilterTest {
         assertFalse(status.jpegFallbackWarning)
         assertEquals(45L, status.filteredOutFrames)
     }
+
+    @Test
+    fun recamStatusJson_parsesRawNv12AndBitrate() {
+        val json = """
+            {
+              "root": true,
+              "feeder": { "running": true, "pid": 5678 },
+              "payload": { "injected": true, "active": true, "hooks_installed": 9 },
+              "ring": {
+                "present": true,
+                "lens_filter": "back",
+                "substitute_enabled": true,
+                "published": 300,
+                "consumed": 298,
+                "filtered_out_frames": 0,
+                "stream": {
+                  "connected": true,
+                  "active": true,
+                  "codec": "RAW NV12",
+                  "width": 1280,
+                  "height": 720,
+                  "fps": 30.0,
+                  "bitrate_kbps": 331780,
+                  "client_ip": "192.168.1.99",
+                  "jpeg_warning": false
+                }
+              }
+            }
+        """.trimIndent()
+
+        val status = RecamEngineManager.parseStatusJson(json)
+        assertEquals("RAW NV12", status.streamCodec)
+        assertEquals(1280, status.streamWidth)
+        assertEquals(720, status.streamHeight)
+        assertEquals(30.0f, status.streamFps, 0.05f)
+        assertEquals(331780, status.streamBitrateKbps)
+        assertEquals("331.8 Mbps", StreamStatusSnapshot.formatBitrateKbps(status.streamBitrateKbps))
+        assertEquals("850 kbps", StreamStatusSnapshot.formatBitrateKbps(850))
+        assertEquals(null, StreamStatusSnapshot.formatBitrateKbps(0))
+    }
+
+    @Test
+    fun frameStore_tracksRawNv12CodecAndBitrate() {
+        var now = 1000L
+        val store = FrameStore(clockMs = { now })
+        store.onClientConnected("192.168.1.50")
+        val yuv = YuvConverter.Yuv420Frame(4, 4, ByteArray(16), ByteArray(4), ByteArray(4))
+        // Push 10 frames of 100_000 wire bytes over 1 second (~8 Mbps)
+        for (i in 0 until 10) {
+            now += 100L
+            store.publishYuvFrame(
+                width = 4,
+                height = 4,
+                rotationQuarters = 0,
+                mirrorHorizontal = false,
+                yuv420 = yuv,
+                codec = ScamProtocol.CODEC_RAW_NV12,
+                wireBytes = 100_000,
+            )
+        }
+        val snap = store.snapshot(serviceRunning = true, listenPort = 19527)
+        assertTrue(snap.streamActive)
+        assertEquals("RAW NV12", snap.codecName)
+        assertEquals(10.0f, snap.fps, 0.5f)
+        assertEquals(8000, snap.bitrateKbps)
+        assertEquals("8.0 Mbps", snap.formattedBitrate())
+    }
 }

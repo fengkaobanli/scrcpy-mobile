@@ -149,12 +149,25 @@ class ScamProtocolTest {
     }
 
     @Test
-    fun parseHeader_rejectsPayloadOver8MiBAndUint32Overflow() {
+    fun parseHeader_rejectsPayloadOver16MiBAndUint32Overflow() {
+        assertEquals(16 * 1024 * 1024, ScamProtocol.MAX_PAYLOAD_LEN)
+
+        // Exact 16 MiB H.264 payload must be accepted
+        val maxAllowed = ScamProtocol.encodeHeader(
+            ScamProtocol.ScamHeader(
+                codec = ScamProtocol.CODEC_H264,
+                width = 1920,
+                height = 1080,
+                payloadLen = ScamProtocol.MAX_PAYLOAD_LEN,
+            )
+        )
+        assertEquals(ScamProtocol.MAX_PAYLOAD_LEN, ScamProtocol.parseHeader(maxAllowed).payloadLen)
+
         val base = ScamProtocol.encodeHeader(
             ScamProtocol.ScamHeader(codec = ScamProtocol.CODEC_JPEG)
         )
 
-        // 8_388_609 (1 byte over limit)
+        // 16_777_217 (1 byte over limit)
         val overByOne = base.copyOf()
         val len1 = ScamProtocol.MAX_PAYLOAD_LEN + 1
         overByOne[16] = ((len1 ushr 24) and 0xFF).toByte()
@@ -178,6 +191,71 @@ class ScamProtocolTest {
             ScamProtocol.parseHeader(maxUint32)
             fail("Expected PayloadTooLarge for 0xFFFFFFFF")
         } catch (_: ScamProtocol.ProtocolException.PayloadTooLarge) {
+            // expected
+        }
+    }
+
+    @Test
+    fun encodeAndParseHeader_rawNv12CodecExact() {
+        val header720p = ScamProtocol.ScamHeader(
+            version = 1,
+            codec = ScamProtocol.CODEC_RAW_NV12,
+            flags = ScamProtocol.FLAG_KEYFRAME or ScamProtocol.FLAG_MIRROR_HORIZONTAL,
+            rotationQuarters = 1,
+            width = 1280,
+            height = 720,
+            ptsMs = 42_000L,
+            payloadLen = 1280 * 720 * 3 / 2,
+        )
+        val raw = ScamProtocol.encodeHeader(header720p)
+        assertEquals(0x03.toByte(), raw[5])
+        val parsed = ScamProtocol.parseHeader(raw)
+        assertEquals(header720p, parsed)
+        assertEquals("RAW NV12", parsed.codecDisplayName())
+        assertTrue(parsed.mirrorHorizontal)
+        assertEquals(90, parsed.rotationDegrees)
+
+        // 1080p RAW NV12 (3,110,400 bytes) must also parse cleanly
+        val header1080p = ScamProtocol.ScamHeader(
+            codec = ScamProtocol.CODEC_RAW_NV12,
+            width = 1920,
+            height = 1080,
+            payloadLen = 1920 * 1080 * 3 / 2,
+        )
+        assertEquals(header1080p, ScamProtocol.parseHeader(ScamProtocol.encodeHeader(header1080p)))
+    }
+
+    @Test
+    fun parseHeader_rejectsInvalidRawNv12DimensionsOrLength() {
+        // Odd width
+        val oddDims = ScamProtocol.encodeHeader(
+            ScamProtocol.ScamHeader(
+                codec = ScamProtocol.CODEC_RAW_NV12,
+                width = 641,
+                height = 480,
+                payloadLen = 641 * 480 * 3 / 2,
+            )
+        )
+        try {
+            ScamProtocol.parseHeader(oddDims)
+            fail("Expected InvalidHeader for odd RAW NV12 width")
+        } catch (_: ScamProtocol.ProtocolException.InvalidHeader) {
+            // expected
+        }
+
+        // Mismatched payloadLen
+        val badLen = ScamProtocol.encodeHeader(
+            ScamProtocol.ScamHeader(
+                codec = ScamProtocol.CODEC_RAW_NV12,
+                width = 1280,
+                height = 720,
+                payloadLen = 1280 * 720 * 3 / 2 - 2,
+            )
+        )
+        try {
+            ScamProtocol.parseHeader(badLen)
+            fail("Expected InvalidHeader for mismatched RAW NV12 payloadLen")
+        } catch (_: ScamProtocol.ProtocolException.InvalidHeader) {
             // expected
         }
     }
