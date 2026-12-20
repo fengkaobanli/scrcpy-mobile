@@ -90,10 +90,13 @@ struct VideoDecoder::Impl {
     unsigned             nalLengthBytes = 0;
     std::vector<uint8_t> buf;              // undecoded wire bytes
     size_t               bufHead = 0;      // logical read offset in buf (avoids per-packet memmove)
-    std::vector<uint8_t> sps, pps;         // csd-0 and csd-1, once seen
+    std::vector<uint8_t> vps, sps, pps;    // HEVC VPS + H.264/HEVC SPS & PPS
     bool                 started = false;  // codec configured and running
+    uint32_t             codecType = 0;    // 0=none, 1=H.264, 4=H.265
+    int32_t              pendingWidth = 0; // width from SCAM header for HEVC configure
+    int32_t              pendingHeight = 0;// height from SCAM header for HEVC configure
     bool                 waitingForIdr = false;
-    uint32_t             streamCodec = 0;  // 0=none, 1=H.264, 2=JPEG, 3=RAW_NV12
+    uint32_t             streamCodec = 0;  // 0=none, 1=H.264, 2=JPEG, 3=RAW_NV12, 4=H.265
     bool                 sawJpeg = false;
     bool                 warnedJpeg = false;
     bool                 warnedRawSize = false;
@@ -251,7 +254,7 @@ bool VideoDecoder::open_stream(int fd)
     d->bitrateWindowStartNs = now;
     d->lastStatNs = now;
     d->buf.reserve(2u * 1024 * 1024);
-    KITTY_LOGI("decoder: reading SCAM v1 (H.264 / RAW NV12 / JPEG), Annex-B, or FLV");
+    KITTY_LOGI("decoder: reading SCAM v1 (H.264 / H.265 / RAW NV12 / JPEG), Annex-B, or FLV");
     return true;
 }
 
@@ -370,8 +373,86 @@ bool VideoDecoder::start_codec_from_csd()
     }
 
     d->started = true;
+    d->codecType = 1;
     KITTY_LOGI("decoder: stream is video/avc %dx%d (low-latency=%s)",
                mWidth, mHeight, lowLatencyUsed ? "on" : "fallback");
+    return true;
+}
+
+bool VideoDecoder::start_hevc_codec_from_csd()
+{
+    Impl* d = mImpl;
+    if (d->vps.empty() || d->sps.empty() || d->pps.empty()) return false;
+
+    mWidth  = (d->pendingWidth >= 2 && d->pendingWidth <= 16384) ? d->pendingWidth : 1280;
+    mHeight = (d->pendingHeight >= 2 && d->pendingHeight <= 16384) ? d->pendingHeight : 720;
+
+    // Android MediaCodec for video/hevc expects VPS + SPS + PPS concatenated into a single csd-0.
+    static const uint8_t kStart[4] = { 0, 0, 0, 1 };
+    std::vector<uint8_t> csd0;
+    csd0.reserve(12 + d->vps.size() + d->sps.size() + d->pps.size());
+    csd0.insert(csd0.end(), kStart, kStart + 4);
+    csd0.insert(csd0.end(), d->vps.begin(), d->vps.end());
+    csd0.insert(csd0.end(), kStart, kStart + 4);
+    csd0.insert(csd0.end(), d->sps.begin(), d->sps.end());
+    csd0.insert(csd0.end(), kStart, kStart + 4);
+    csd0.insert(csd0.end(), d->pps.begin(), d->pps.end());
+
+    auto configure_hevc = [&](const char* codecName, bool lowLatency) -> bool {
+        AMediaFormat* fmt = AMediaFormat_new();
+        AMediaFormat_setString(fmt, AMEDIAFORMAT_KEY_MIME, "video/hevc");
+        AMediaFormat_setInt32(fmt, AMEDIAFORMAT_KEY_WIDTH,  mWidth);
+        AMediaFormat_setInt32(fmt, AMEDIAFORMAT_KEY_HEIGHT, mHeight);
+        const int32_t maxInput = std::max<int32_t>(mWidth * mHeight * 3 / 2, 4 * 1024 * 1024);
+        AMediaFormat_setInt32(fmt, AMEDIAFORMAT_KEY_MAX_INPUT_SIZE, maxInput);
+        AMediaFormat_setBuffer(fmt, "csd-0", csd0.data(), csd0.size());
+        if (lowLatency) {
+            AMediaFormat_setInt32(fmt, "low-latency", 1);
+            AMediaFormat_setInt32(fmt, "priority", 0);
+            AMediaFormat_setInt32(fmt, "operating-rate", 120);
+        }
+
+        AMediaCodec* mc = codecName
+            ? AMediaCodec_createCodecByName(codecName)
+            : AMediaCodec_createDecoderByType("video/hevc");
+        const bool ok = mc &&
+            AMediaCodec_configure(mc, fmt, nullptr, nullptr, 0) == AMEDIA_OK &&
+            AMediaCodec_start(mc) == AMEDIA_OK;
+        AMediaFormat_delete(fmt);
+        if (ok) {
+            d->codec = mc;
+            return true;
+        }
+        if (mc) {
+            AMediaCodec_delete(mc);
+        }
+        return false;
+    };
+
+    const char* chosen = nullptr;
+    bool lowLatencyUsed = false;
+    if (configure_hevc("c2.qti.hevc.decoder.low_latency", true)) {
+        chosen = "c2.qti.hevc.decoder.low_latency";
+        lowLatencyUsed = true;
+    } else if (configure_hevc("c2.qti.hevc.decoder.low_latency", false)) {
+        chosen = "c2.qti.hevc.decoder.low_latency";
+        lowLatencyUsed = false;
+    } else if (configure_hevc(nullptr, true)) {
+        chosen = "video/hevc(default)";
+        lowLatencyUsed = true;
+    } else if (configure_hevc(nullptr, false)) {
+        chosen = "video/hevc(default)";
+        lowLatencyUsed = false;
+    } else {
+        KITTY_LOGE("decoder: could not start any video/hevc decoder for %dx%d", mWidth, mHeight);
+        d->ended = true;
+        return false;
+    }
+
+    d->started = true;
+    d->codecType = 4;
+    KITTY_LOGI("decoder: stream is video/hevc %dx%d via %s (low-latency=%s, csd0=%zuB)",
+               mWidth, mHeight, chosen, lowLatencyUsed ? "on" : "fallback", csd0.size());
     return true;
 }
 
@@ -519,7 +600,9 @@ bool VideoDecoder::pump_stream()
     if ((d->started || d->streamCodec == 3) && nowNs - d->lastStatNs > 5ull * 1000 * 1000 * 1000) {
         d->lastStatNs = nowNs;
         const char* cname = (d->streamCodec == 1) ? "H.264"
-            : (d->streamCodec == 3 ? "RAW_NV12" : (d->streamCodec == 2 ? "JPEG" : "NONE"));
+            : (d->streamCodec == 4 ? "H.265"
+            : (d->streamCodec == 3 ? "RAW_NV12"
+            : (d->streamCodec == 2 ? "JPEG" : "NONE")));
         KITTY_LOGI("decoder: [%s %dx%d %u kbps] in=%llu out=%llu shown=%llu, %zu bytes queued",
                    cname, mWidth, mHeight, d->bitrateKbps,
                    static_cast<unsigned long long>(d->qIn),
@@ -603,6 +686,7 @@ void VideoDecoder::pump_scam()
     constexpr uint8_t kCodecH264 = 0x01;
     constexpr uint8_t kCodecJpeg = 0x02;
     constexpr uint8_t kCodecRawNv12 = 0x03;
+    constexpr uint8_t kCodecH265 = 0x04;
     constexpr uint8_t kCodecHeartbeat = 0x7F;
 
     if (!d->au.empty() && d->started) {
@@ -683,10 +767,12 @@ void VideoDecoder::pump_scam()
             }
             d->warnedRawSize = false;
             if (d->codec || d->started) {
-                KITTY_LOGI("decoder: switching from H.264 MediaCodec to RAW NV12 zero-decode passthrough");
+                KITTY_LOGI("decoder: switching from MediaCodec to RAW NV12 zero-decode passthrough");
                 stop_media_codec();
+                d->vps.clear();
                 d->sps.clear();
                 d->pps.clear();
+                d->codecType = 0;
                 d->waitingForIdr = true;
             }
             if (d->streamCodec != 3 || mWidth != pktW || mHeight != pktH) {
@@ -709,20 +795,34 @@ void VideoDecoder::pump_scam()
             consumed += kScamHeaderSize + payloadLen;
             continue;
         }
-        if (codec != kCodecH264) {
+        if (codec != kCodecH264 && codec != kCodecH265) {
             consumed += kScamHeaderSize + payloadLen;
             continue;
         }
 
         if (d->streamCodec == 3 || hasLatestRaw) {
-            KITTY_LOGI("decoder: switching from RAW NV12 to H.264 MediaCodec");
+            KITTY_LOGI("decoder: switching from RAW NV12 to %s MediaCodec",
+                       codec == kCodecH265 ? "H.265" : "H.264");
             hasLatestRaw = false;
             d->frameReady = false;
             d->formatSeen = false;
             d->formatReady = false;
         }
 
-        d->streamCodec = 1;
+        if (d->codecType != 0 && d->codecType != codec) {
+            KITTY_LOGI("decoder: hot-switching MediaCodec %s -> %s",
+                       d->codecType == 4 ? "H.265" : "H.264",
+                       codec == kCodecH265 ? "H.265" : "H.264");
+            reset_stream_codec();
+            d->vps.clear();
+            d->sps.clear();
+            d->pps.clear();
+            d->codecType = 0;
+            d->pendingWidth = 0;
+            d->pendingHeight = 0;
+        }
+
+        d->streamCodec = (codec == kCodecH265) ? 4u : 1u;
         d->sawJpeg = false;
         d->senderRotQuarters = rotQ;
         d->senderMirror = (flags & 0x04u) != 0;
@@ -735,37 +835,99 @@ void VideoDecoder::pump_scam()
         h264::Nal nal{};
         static const uint8_t kStart[4] = { 0, 0, 0, 1 };
 
-        while (h264::next_nal(payload, payloadLen, &pos, &nal)) {
-            if (nal.type == h264::kNalSps) {
-                const bool changed = d->sps.size() != nal.size ||
-                    (nal.size > 0 && memcmp(d->sps.data(), nal.data, nal.size) != 0);
-                if (changed) {
-                    d->sps.assign(nal.data, nal.data + nal.size);
-                    if (d->started) {
-                        KITTY_LOGI("decoder: SCAM SPS changed; reinitializing MediaCodec");
-                        reset_stream_codec();
-                    }
+        if (codec == kCodecH265) {
+            if (pktW >= 2 && pktH >= 2) {
+                if (d->started && d->codecType == 4 &&
+                    (d->pendingWidth != pktW || d->pendingHeight != pktH)) {
+                    KITTY_LOGI("decoder: SCAM HEVC resolution changed %dx%d -> %ux%u; reinitializing MediaCodec",
+                               d->pendingWidth, d->pendingHeight, pktW, pktH);
+                    reset_stream_codec();
                 }
-            } else if (nal.type == h264::kNalPps) {
-                const bool changed = d->pps.size() != nal.size ||
-                    (nal.size > 0 && memcmp(d->pps.data(), nal.data, nal.size) != 0);
-                if (changed) {
-                    d->pps.assign(nal.data, nal.data + nal.size);
-                    if (d->started) {
-                        KITTY_LOGI("decoder: SCAM PPS changed; reinitializing MediaCodec");
-                        reset_stream_codec();
-                    }
-                }
-            } else {
-                if (nal.type == 5) hasIdr = true;
-                if (h264::is_vcl(nal.type)) hasVcl = true;
-                d->pktAu.insert(d->pktAu.end(), kStart, kStart + 4);
-                d->pktAu.insert(d->pktAu.end(), nal.data, nal.data + nal.size);
+                d->pendingWidth = pktW;
+                d->pendingHeight = pktH;
             }
-        }
 
-        if (!d->started && !d->sps.empty() && !d->pps.empty()) {
-            if (!start_codec_from_csd()) break;
+            constexpr uint8_t kHevcVps = 32;
+            constexpr uint8_t kHevcSps = 33;
+            constexpr uint8_t kHevcPps = 34;
+
+            while (h264::next_nal(payload, payloadLen, &pos, &nal)) {
+                if (nal.size < 2) continue;
+                const uint8_t hevcType = static_cast<uint8_t>((nal.data[0] >> 1) & 0x3Fu);
+                if (hevcType == kHevcVps) {
+                    const bool changed = d->vps.size() != nal.size ||
+                        memcmp(d->vps.data(), nal.data, nal.size) != 0;
+                    if (changed) {
+                        d->vps.assign(nal.data, nal.data + nal.size);
+                        if (d->started) {
+                            KITTY_LOGI("decoder: SCAM HEVC VPS changed; reinitializing MediaCodec");
+                            reset_stream_codec();
+                        }
+                    }
+                } else if (hevcType == kHevcSps) {
+                    const bool changed = d->sps.size() != nal.size ||
+                        memcmp(d->sps.data(), nal.data, nal.size) != 0;
+                    if (changed) {
+                        d->sps.assign(nal.data, nal.data + nal.size);
+                        if (d->started) {
+                            KITTY_LOGI("decoder: SCAM HEVC SPS changed; reinitializing MediaCodec");
+                            reset_stream_codec();
+                        }
+                    }
+                } else if (hevcType == kHevcPps) {
+                    const bool changed = d->pps.size() != nal.size ||
+                        memcmp(d->pps.data(), nal.data, nal.size) != 0;
+                    if (changed) {
+                        d->pps.assign(nal.data, nal.data + nal.size);
+                        if (d->started) {
+                            KITTY_LOGI("decoder: SCAM HEVC PPS changed; reinitializing MediaCodec");
+                            reset_stream_codec();
+                        }
+                    }
+                } else {
+                    if (hevcType >= 16 && hevcType <= 21) hasIdr = true;
+                    if (hevcType <= 31) hasVcl = true;
+                    d->pktAu.insert(d->pktAu.end(), kStart, kStart + 4);
+                    d->pktAu.insert(d->pktAu.end(), nal.data, nal.data + nal.size);
+                }
+            }
+
+            if (!d->started && !d->vps.empty() && !d->sps.empty() && !d->pps.empty()) {
+                if (!start_hevc_codec_from_csd()) break;
+            }
+        } else {
+            while (h264::next_nal(payload, payloadLen, &pos, &nal)) {
+                if (nal.type == h264::kNalSps) {
+                    const bool changed = d->sps.size() != nal.size ||
+                        (nal.size > 0 && memcmp(d->sps.data(), nal.data, nal.size) != 0);
+                    if (changed) {
+                        d->sps.assign(nal.data, nal.data + nal.size);
+                        if (d->started) {
+                            KITTY_LOGI("decoder: SCAM SPS changed; reinitializing MediaCodec");
+                            reset_stream_codec();
+                        }
+                    }
+                } else if (nal.type == h264::kNalPps) {
+                    const bool changed = d->pps.size() != nal.size ||
+                        (nal.size > 0 && memcmp(d->pps.data(), nal.data, nal.size) != 0);
+                    if (changed) {
+                        d->pps.assign(nal.data, nal.data + nal.size);
+                        if (d->started) {
+                            KITTY_LOGI("decoder: SCAM PPS changed; reinitializing MediaCodec");
+                            reset_stream_codec();
+                        }
+                    }
+                } else {
+                    if (nal.type == 5) hasIdr = true;
+                    if (h264::is_vcl(nal.type)) hasVcl = true;
+                    d->pktAu.insert(d->pktAu.end(), kStart, kStart + 4);
+                    d->pktAu.insert(d->pktAu.end(), nal.data, nal.data + nal.size);
+                }
+            }
+
+            if (!d->started && !d->sps.empty() && !d->pps.empty()) {
+                if (!start_codec_from_csd()) break;
+            }
         }
 
         if (d->started && hasVcl && !d->pktAu.empty()) {

@@ -118,11 +118,18 @@ int recam::cli::status()
                static_cast<unsigned long long>(h.detectedBackStreams));
         printf("    \"filtered_out_frames\": %llu,\n",
                static_cast<unsigned long long>(h.filteredOutFrames));
-        const char* codecName = (h.streamCodec == 1) ? "H.264"
-            : (h.streamCodec == 2 ? "JPEG" : (h.streamCodec == 3 ? "RAW NV12" : "NONE"));
+        const char* codecName = (h.streamCodec == recam::kStreamCodecH264) ? "H.264"
+            : (h.streamCodec == recam::kStreamCodecJpeg ? "JPEG"
+            : (h.streamCodec == recam::kStreamCodecRawNv12 ? "RAW NV12"
+            : (h.streamCodec == recam::kStreamCodecH265 ? "H.265" : "NONE")));
         char safeIp[40]{};
         memcpy(safeIp, h.clientIp, sizeof(safeIp) - 1);
         safeIp[sizeof(safeIp) - 1] = '\0';
+        printf("    \"camera_state\": { \"state\": \"%s\", \"code\": %u, \"active_streams\": %u, "
+               "\"target_width\": %u, \"target_height\": %u, \"last_activity_ms\": %llu, \"state_seq\": %u },\n",
+               recam::camera_state_name(h.active_camera_state), h.active_camera_state,
+               h.active_streams, h.target_width, h.target_height,
+               static_cast<unsigned long long>(h.last_activity_ms), h.state_seq);
         printf("    \"stream\": { \"connected\": %s, \"active\": %s, \"codec\": \"%s\", "
                "\"width\": %u, \"height\": %u, \"fps\": %.1f, \"bitrate_kbps\": %u, "
                "\"client_ip\": \"%s\", \"jpeg_warning\": %s },\n",

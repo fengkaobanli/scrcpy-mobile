@@ -17,14 +17,21 @@ class H264Decoder {
     companion object {
         private const val TAG = "ScrcpyCam-H264"
         private const val MIME_AVC = MediaFormat.MIMETYPE_VIDEO_AVC
+        private const val MIME_HEVC = MediaFormat.MIMETYPE_VIDEO_HEVC
+        private const val QTI_HEVC_LOW_LATENCY = "c2.qti.hevc.decoder.low_latency"
         private const val NAL_TYPE_SPS = 7
         private const val NAL_TYPE_PPS = 8
         private const val NAL_TYPE_IDR = 5
+        private const val HEVC_NAL_VPS = 32
+        private const val HEVC_NAL_SPS = 33
+        private const val HEVC_NAL_PPS = 34
     }
 
     private var codec: MediaCodec? = null
+    private var configuredMime: String = MIME_AVC
     private var configuredWidth: Int = 0
     private var configuredHeight: Int = 0
+    private var lastVps: ByteArray? = null
     private var lastSps: ByteArray? = null
     private var lastPps: ByteArray? = null
     private var configured: Boolean = false
@@ -37,10 +44,17 @@ class H264Decoder {
         height: Int,
         ptsMs: Long,
         isConfigFlag: Boolean,
+        isHevc: Boolean = false,
     ): YuvConverter.Yuv420Frame? {
         if (annexBData.isEmpty()) return null
 
+        val targetMime = if (isHevc) MIME_HEVC else MIME_AVC
+        if (configured && configuredMime != targetMime) {
+            reset()
+        }
+
         val nalUnits = splitAnnexBNalUnits(annexBData)
+        var vps: ByteArray? = null
         var sps: ByteArray? = null
         var pps: ByteArray? = null
         var hasVclSlice = false
@@ -48,17 +62,30 @@ class H264Decoder {
         for (nal in nalUnits) {
             if (nal.size <= 4) continue
             val startCodeLen = if (nal[2].toInt() == 1) 3 else 4
-            if (startCodeLen >= nal.size) continue
-            val nalType = nal[startCodeLen].toInt() and 0x1F
-            when (nalType) {
-                NAL_TYPE_SPS -> sps = nal
-                NAL_TYPE_PPS -> pps = nal
-                1, 2, 3, 4, NAL_TYPE_IDR -> hasVclSlice = true
+            if (isHevc) {
+                if (startCodeLen + 2 > nal.size) continue
+                val nalType = (nal[startCodeLen].toInt() ushr 1) and 0x3F
+                when (nalType) {
+                    HEVC_NAL_VPS -> vps = nal
+                    HEVC_NAL_SPS -> sps = nal
+                    HEVC_NAL_PPS -> pps = nal
+                    in 0..31 -> hasVclSlice = true
+                }
+            } else {
+                if (startCodeLen >= nal.size) continue
+                val nalType = nal[startCodeLen].toInt() and 0x1F
+                when (nalType) {
+                    NAL_TYPE_SPS -> sps = nal
+                    NAL_TYPE_PPS -> pps = nal
+                    1, 2, 3, 4, NAL_TYPE_IDR -> hasVclSlice = true
+                }
             }
         }
 
+        val vpsChanged = vps != null && (lastVps == null || !vps.contentEquals(lastVps))
         val spsChanged = sps != null && (lastSps == null || !sps.contentEquals(lastSps))
         val ppsChanged = pps != null && (lastPps == null || !pps.contentEquals(lastPps))
+        if (vps != null) lastVps = vps
         if (sps != null) lastSps = sps
         if (pps != null) lastPps = pps
 
@@ -66,10 +93,17 @@ class H264Decoder {
         val targetH = if (height > 0) height else configuredHeight.coerceAtLeast(480)
         val sizeChanged = (targetW != configuredWidth || targetH != configuredHeight)
 
-        if (!configured || sizeChanged || spsChanged || ppsChanged) {
+        if (!configured || sizeChanged || vpsChanged || spsChanged || ppsChanged) {
+            val curVps = lastVps
             val curSps = lastSps
             val curPps = lastPps
-            if (curSps != null && curPps != null) {
+            if (isHevc) {
+                if (curVps != null && curSps != null && curPps != null) {
+                    reconfigureHevc(targetW, targetH, curVps + curSps + curPps)
+                } else if (!configured && !isConfigFlag) {
+                    return null
+                }
+            } else if (curSps != null && curPps != null) {
                 reconfigure(targetW, targetH, curSps, curPps)
             } else if (!configured && !isConfigFlag) {
                 // Wait for first SPS+PPS before initializing codec
@@ -198,6 +232,7 @@ class H264Decoder {
         val started = lowLatencyMc ?: tryStart(lowLatency = false)
         if (started != null) {
             codec = started
+            configuredMime = MIME_AVC
             configuredWidth = width
             configuredHeight = height
             configured = true
@@ -211,9 +246,62 @@ class H264Decoder {
         }
     }
 
+    private fun reconfigureHevc(width: Int, height: Int, csd0: ByteArray) {
+        releaseCodecOnly()
+        fun tryStart(codecName: String?, lowLatency: Boolean): MediaCodec? {
+            var mc: MediaCodec? = null
+            return try {
+                val format = MediaFormat.createVideoFormat(MIME_HEVC, width, height).apply {
+                    setInteger(
+                        MediaFormat.KEY_COLOR_FORMAT,
+                        MediaCodecInfo.CodecCapabilities.COLOR_FormatYUV420Flexible,
+                    )
+                    setInteger(MediaFormat.KEY_MAX_INPUT_SIZE, maxOf(width * height * 3 / 2, 4 * 1024 * 1024))
+                    setByteBuffer("csd-0", ByteBuffer.wrap(csd0))
+                    if (lowLatency) {
+                        setInteger(MediaFormat.KEY_LOW_LATENCY, 1)
+                        setInteger(MediaFormat.KEY_PRIORITY, 0)
+                        setInteger(MediaFormat.KEY_OPERATING_RATE, 120)
+                    }
+                }
+                mc = if (codecName != null) {
+                    MediaCodec.createByCodecName(codecName)
+                } else {
+                    MediaCodec.createDecoderByType(MIME_HEVC)
+                }
+                mc.configure(format, null, null, 0)
+                mc.start()
+                mc
+            } catch (_: Throwable) {
+                try {
+                    mc?.release()
+                } catch (_: Throwable) {
+                }
+                null
+            }
+        }
+
+        val started = tryStart(QTI_HEVC_LOW_LATENCY, lowLatency = true)
+            ?: tryStart(QTI_HEVC_LOW_LATENCY, lowLatency = false)
+            ?: tryStart(null, lowLatency = true)
+            ?: tryStart(null, lowLatency = false)
+        if (started != null) {
+            codec = started
+            configuredMime = MIME_HEVC
+            configuredWidth = width
+            configuredHeight = height
+            configured = true
+            Log.i(TAG, "Initialized H.265 MediaCodec decoder ${width}x${height} (${started.name})")
+        } else {
+            Log.e(TAG, "Failed to configure H.265 decoder ${width}x${height}")
+            releaseCodecOnly()
+        }
+    }
+
     @Synchronized
     fun reset() {
         releaseCodecOnly()
+        lastVps = null
         lastSps = null
         lastPps = null
     }

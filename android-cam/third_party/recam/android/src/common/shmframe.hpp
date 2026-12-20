@@ -9,7 +9,27 @@ namespace recam {
 
 // "RECAMSHM" little-endian.
 static const uint64_t kShmMagic   = 0x4D48534D41434552ULL;
-static const uint32_t kShmVersion = 10;
+static const uint32_t kShmVersion = 11;
+
+// Active camera state reported by cameraserver payload hooks (for SCMC control channel).
+static const uint32_t kCameraStateIdle        = 0;
+static const uint32_t kCameraStateBackActive  = 1;
+static const uint32_t kCameraStateFrontActive = 2;
+
+// Stream codecs reported in ShmHeader::streamCodec.
+static const uint32_t kStreamCodecNone    = 0;
+static const uint32_t kStreamCodecH264    = 1;
+static const uint32_t kStreamCodecJpeg    = 2;
+static const uint32_t kStreamCodecRawNv12 = 3;
+static const uint32_t kStreamCodecH265    = 4;
+
+inline const char* camera_state_name(uint32_t state) {
+    switch (state) {
+        case kCameraStateBackActive:  return "BACK_ACTIVE";
+        case kCameraStateFrontActive: return "FRONT_ACTIVE";
+        default:                      return "IDLE";
+    }
+}
 
 // Lens takeover filter modes written into ShmHeader::lensFilter for hot-switching.
 static const uint32_t kLensFilterAll   = 0;
@@ -102,7 +122,7 @@ struct ShmHeader {
     // Live stream telemetry published by recam feed (for UI status polling).
     volatile uint32_t streamConnected;  // 1 if a TCP sender is currently connected
     volatile uint32_t streamActive;     // 1 if fresh frames/heartbeats are actively arriving
-    volatile uint32_t streamCodec;      // 0 = none, 1 = H.264, 2 = JPEG, 3 = RAW_NV12
+    volatile uint32_t streamCodec;      // 0 = none, 1 = H.264, 2 = JPEG, 3 = RAW_NV12, 4 = H.265
     volatile uint32_t streamWidth;
     volatile uint32_t streamHeight;
     volatile uint32_t streamFpsX10;     // FPS * 10
@@ -114,6 +134,15 @@ struct ShmHeader {
     volatile uint32_t senderRotationQuarters; // 0..3 from SCAM v1 header byte 7
     volatile uint32_t senderMirror;           // 0/1 from SCAM v1 header byte 6 bit 2
     volatile uint32_t streamBitrateKbps;      // Live wire bitrate in kbps
+
+    // Real-time system camera state tracked by cameraserver payload hooks (respects lensFilter).
+    volatile uint32_t active_camera_state; // 0 = IDLE, 1 = BACK_ACTIVE, 2 = FRONT_ACTIVE
+    volatile uint32_t active_streams;      // active streams matching current lensFilter
+    volatile uint32_t target_width;        // target width of active stream (0 when IDLE)
+    volatile uint32_t target_height;       // target height of active stream (0 when IDLE)
+    volatile uint64_t last_activity_ms;    // CLOCK_MONOTONIC ms of last matching stream config or frame
+    volatile uint32_t state_seq;           // monotonically increasing update sequence
+    volatile uint32_t _camera_state_pad;
 };
 
 static_assert(sizeof(ShmHeader) <= kShmArenaBase, "header exceeds reserved page");

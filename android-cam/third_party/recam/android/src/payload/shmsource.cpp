@@ -254,4 +254,40 @@ void shmsource_record_filtered_out()
     __atomic_add_fetch(&header()->filteredOutFrames, 1, __ATOMIC_RELAXED);
 }
 
+void shmsource_update_camera_state(uint32_t state,
+                                   uint32_t activeStreams,
+                                   uint32_t targetWidth,
+                                   uint32_t targetHeight,
+                                   uint64_t lastActivityMs)
+{
+    if (!g_base) return;
+    ShmHeader* hdr = header();
+
+    if (state == kCameraStateIdle) {
+        activeStreams = 0;
+        targetWidth = 0;
+        targetHeight = 0;
+    }
+
+    if (lastActivityMs > 0) {
+        __atomic_store_n(&hdr->last_activity_ms, lastActivityMs, __ATOMIC_RELEASE);
+    }
+
+    const uint32_t prevState   = __atomic_load_n(&hdr->active_camera_state, __ATOMIC_RELAXED);
+    const uint32_t prevStreams = __atomic_load_n(&hdr->active_streams, __ATOMIC_RELAXED);
+    const uint32_t prevW       = __atomic_load_n(&hdr->target_width, __ATOMIC_RELAXED);
+    const uint32_t prevH       = __atomic_load_n(&hdr->target_height, __ATOMIC_RELAXED);
+
+    if (prevState != state || prevStreams != activeStreams || prevW != targetWidth || prevH != targetHeight) {
+        __atomic_store_n(&hdr->target_width, targetWidth, __ATOMIC_RELEASE);
+        __atomic_store_n(&hdr->target_height, targetHeight, __ATOMIC_RELEASE);
+        __atomic_store_n(&hdr->active_streams, activeStreams, __ATOMIC_RELEASE);
+        __atomic_store_n(&hdr->active_camera_state, state, __ATOMIC_RELEASE);
+        const uint32_t seq = __atomic_add_fetch(&hdr->state_seq, 1u, __ATOMIC_RELEASE);
+        LOGI("camstate: %s -> %s streams=%u target=%ux%u seq=%u",
+             camera_state_name(prevState), camera_state_name(state),
+             activeStreams, targetWidth, targetHeight, seq);
+    }
+}
+
 }  // namespace recam

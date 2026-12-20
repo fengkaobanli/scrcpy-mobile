@@ -458,6 +458,7 @@ class RemoteCamForegroundService : Service() {
         val codecLabel = when (snap.codecName) {
             "CONNECTED" -> getString(R.string.codec_connected)
             "NONE" -> getString(R.string.codec_none)
+            "H.265" -> getString(R.string.codec_h265)
             else -> snap.codecName
         }
 

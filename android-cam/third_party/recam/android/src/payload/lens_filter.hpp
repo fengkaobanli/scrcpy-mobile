@@ -31,4 +31,7 @@ uint32_t lens_filter_hook_count();
 bool lens_filter_allows(const void* stream, uint32_t filterMode, uint32_t* outFacing,
                         int32_t* outSensorOrientation = nullptr);
 
+// Records frame activity on `stream` (from returnBufferCheckedLocked) and refreshes ShmHeader camera state.
+void lens_filter_on_frame_activity(const void* stream, uint32_t width, uint32_t height);
+
 }  // namespace recam

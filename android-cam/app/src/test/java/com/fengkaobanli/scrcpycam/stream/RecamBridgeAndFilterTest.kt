@@ -221,4 +221,52 @@ class RecamBridgeAndFilterTest {
         assertEquals(8000, snap.bitrateKbps)
         assertEquals("8.0 Mbps", snap.formattedBitrate())
     }
+
+    @Test
+    fun recamStatusJson_parsesH265CodecAndCameraState() {
+        val json = """
+            {
+              "root": true,
+              "feeder": { "running": true, "pid": 7777 },
+              "payload": { "injected": true, "active": true, "hooks_installed": 9 },
+              "ring": {
+                "present": true,
+                "lens_filter": "all",
+                "substitute_enabled": true,
+                "camera_state": {
+                  "state": "BACK_ACTIVE",
+                  "code": 1,
+                  "active_streams": 2,
+                  "target_width": 1920,
+                  "target_height": 1080,
+                  "last_activity_ms": 123456,
+                  "state_seq": 5
+                },
+                "stream": {
+                  "connected": true,
+                  "active": true,
+                  "codec": "H.265",
+                  "width": 1920,
+                  "height": 1080,
+                  "fps": 30.0,
+                  "bitrate_kbps": 18500,
+                  "client_ip": "192.168.1.66",
+                  "jpeg_warning": false
+                },
+                "published": 400,
+                "consumed": 398,
+                "filtered_out_frames": 0
+              }
+            }
+        """.trimIndent()
+
+        val status = RecamEngineManager.parseStatusJson(json)
+        assertTrue(status.streamConnected)
+        assertTrue(status.streamActive)
+        assertEquals("H.265", status.streamCodec)
+        assertEquals(1920, status.streamWidth)
+        assertEquals(1080, status.streamHeight)
+        assertEquals(18500, status.streamBitrateKbps)
+        assertEquals("192.168.1.66", status.clientIp)
+    }
 }

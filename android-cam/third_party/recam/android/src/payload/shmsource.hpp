@@ -29,4 +29,11 @@ bool shmsource_has_fresh_frame(uint32_t w, uint32_t h);
 void shmsource_record_lens_detected(uint32_t facing);
 void shmsource_record_filtered_out();
 
+// Publishes real-time system camera state (after lensFilter evaluation) into ShmHeader.
+void shmsource_update_camera_state(uint32_t state,
+                                   uint32_t activeStreams,
+                                   uint32_t targetWidth,
+                                   uint32_t targetHeight,
+                                   uint64_t lastActivityMs);
+
 }  // namespace recam

@@ -32,7 +32,7 @@ public:
     bool stream_ended() const;
 
     // Stream telemetry for SCAM v1 / Annex-B / FLV.
-    uint32_t stream_codec() const;   // 0=none, 1=H.264, 2=JPEG, 3=RAW_NV12
+    uint32_t stream_codec() const;   // 0=none, 1=H.264, 2=JPEG, 3=RAW_NV12, 4=H.265
     bool     saw_jpeg() const;
     uint64_t last_activity_ns() const;
     uint32_t sender_rotation_quarters() const;
@@ -60,6 +60,7 @@ private:
     bool describe_frame(SrcFrame* out);
     bool queue_au();
     bool start_codec_from_csd();
+    bool start_hevc_codec_from_csd();
     void rewind();
 
     struct Impl;

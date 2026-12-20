@@ -10,7 +10,7 @@ import java.io.OutputStream
  * Fixed 20-byte header followed by [ScamHeader.payloadLen] bytes:
  * - Bytes 0..3   (4B): ASCII Magic "SCAM" (0x53, 0x43, 0x41, 0x4D)
  * - Byte  4      (1B): version = 0x01
- * - Byte  5      (1B): codec (0x01=H.264 Annex-B, 0x02=JPEG, 0x03=RAW NV12, 0x7F=Heartbeat)
+ * - Byte  5      (1B): codec (0x01=H.264 Annex-B, 0x02=JPEG, 0x03=RAW NV12, 0x04=H.265/HEVC Annex-B, 0x7F=Heartbeat)
  * - Byte  6      (1B): flags (bit0=is_keyframe, bit1=is_config, bit2=mirror_horizontal)
  * - Byte  7      (1B): rotation_quarters (0=0°, 1=90°, 2=180°, 3=270° clockwise)
  * - Bytes 8..9   (2B, uint16 BE): width
@@ -30,6 +30,7 @@ object ScamProtocol {
     const val CODEC_H264: Byte = 0x01
     const val CODEC_JPEG: Byte = 0x02
     const val CODEC_RAW_NV12: Byte = 0x03
+    const val CODEC_H265: Byte = 0x04
     const val CODEC_HEARTBEAT: Byte = 0x7F
 
     const val FLAG_KEYFRAME = 0x01
@@ -75,6 +76,7 @@ object ScamProtocol {
             CODEC_H264 -> "H.264"
             CODEC_JPEG -> "JPEG"
             CODEC_RAW_NV12 -> "RAW NV12"
+            CODEC_H265 -> "H.265"
             CODEC_HEARTBEAT -> "HEARTBEAT"
             else -> "0x${"%02X".format(codec.toInt() and 0xFF)}"
         }
@@ -165,7 +167,9 @@ object ScamProtocol {
         }
 
         val codec = bytes[offset + 5]
-        if (codec != CODEC_H264 && codec != CODEC_JPEG && codec != CODEC_RAW_NV12 && codec != CODEC_HEARTBEAT) {
+        if (codec != CODEC_H264 && codec != CODEC_JPEG && codec != CODEC_RAW_NV12 &&
+            codec != CODEC_H265 && codec != CODEC_HEARTBEAT
+        ) {
             throw ProtocolException.UnsupportedCodec(codec.toInt() and 0xFF)
         }
 

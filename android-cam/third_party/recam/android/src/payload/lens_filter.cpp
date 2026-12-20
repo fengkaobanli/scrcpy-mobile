@@ -98,6 +98,35 @@ uint64_t mono_ns()
     return static_cast<uint64_t>(ts.tv_sec) * 1000000000ull + ts.tv_nsec;
 }
 
+uint64_t mono_ms()
+{
+    return mono_ns() / 1000000ull;
+}
+
+bool facing_matches_filter(uint32_t facing, uint32_t filterMode)
+{
+    if (facing == kLensFacingUnknown) return false;
+    if (filterMode == kLensFilterFront) return facing == kLensFacingFront;
+    if (filterMode == kLensFilterBack)  return facing == kLensFacingBack;
+    return true;
+}
+
+uint32_t facing_to_camera_state(uint32_t facing)
+{
+    switch (facing) {
+        case kLensFacingFront:    return kCameraStateFrontActive;
+        case kLensFacingBack:     return kCameraStateBackActive;
+        case kLensFacingExternal: return kCameraStateBackActive;
+        default:                  return kCameraStateIdle;
+    }
+}
+
+bool is_preview_like_format(int32_t format)
+{
+    return format == 0x22 || format == 0x23 || format == 0x11 ||
+           format == 0x32315659 || format == 0x7fa30c06;
+}
+
 // Safely extract printable ASCII cameraId from libc++ LP64 std::string (for logging only).
 void read_libcxx_string_safe(const void* strObj, char* out, size_t outCap)
 {
@@ -278,12 +307,129 @@ struct StreamFacingEntry {
     uint32_t    facing;
     int32_t     sensorOrientation;
     uint64_t    updatedNs;
+    uint64_t    configuredMs;
+    uint64_t    lastFrameMs;
+    uint32_t    width;
+    uint32_t    height;
+    bool        hasFrame;
+    bool        isPreviewFormat;
     char        camId[16];
 };
 
-constexpr size_t kMaxStreams = 64;
+constexpr size_t   kMaxStreams            = 64;
+constexpr uint64_t kStreamActiveTimeoutMs = 1800ull;
+constexpr uint64_t kFrameEvalIntervalMs   = 40ull;
+
 StreamFacingEntry g_streams[kMaxStreams]{};
-uint32_t          g_streamAccess = 0;
+uint32_t          g_streamAccess     = 0;
+uint64_t          g_lastStateEvalMs  = 0;
+uint32_t          g_lastEvalFilter   = kLensFilterAll;
+uint32_t          g_lastEvalEnabled  = 1;
+
+void recompute_and_publish_camera_state(uint64_t nowMs)
+{
+    const bool subEnabled = shmsource_substitute_enabled();
+    const uint32_t filterMode = shmsource_lens_filter();
+    __atomic_store_n(&g_lastStateEvalMs, nowMs, __ATOMIC_RELEASE);
+    __atomic_store_n(&g_lastEvalFilter, filterMode, __ATOMIC_RELEASE);
+    __atomic_store_n(&g_lastEvalEnabled, subEnabled ? 1u : 0u, __ATOMIC_RELEASE);
+
+    if (!subEnabled) {
+        shmsource_update_camera_state(kCameraStateIdle, 0, 0, 0, 0);
+        return;
+    }
+
+    uint32_t bestState = kCameraStateIdle;
+    uint32_t bestStreams = 0;
+    uint32_t bestW = 0;
+    uint32_t bestH = 0;
+    uint64_t bestActMs = 0;
+
+    {
+        RingRead guard(&g_streamAccess);
+        if (!guard) return;
+
+        // Pass 1: find the most recently active stream matching lensFilter to decide facing state.
+        bool bestFromFrame = false;
+        uint64_t winningMs = 0;
+        for (const auto& e : g_streams) {
+            if (!e.stream) continue;
+            if (!facing_matches_filter(e.facing, filterMode)) continue;
+
+            const bool frameLive = e.hasFrame && nowMs >= e.lastFrameMs &&
+                                   (nowMs - e.lastFrameMs) <= kStreamActiveTimeoutMs;
+            const bool cfgLive = !e.hasFrame && e.isPreviewFormat &&
+                                 e.width >= 160 && e.height >= 120 &&
+                                 nowMs >= e.configuredMs &&
+                                 (nowMs - e.configuredMs) <= kStreamActiveTimeoutMs;
+            if (!frameLive && !cfgLive) continue;
+
+            const uint64_t actMs = frameLive ? e.lastFrameMs : e.configuredMs;
+            const uint32_t st = facing_to_camera_state(e.facing);
+            if (st == kCameraStateIdle) continue;
+
+            // Prefer newer activity; break ties in favor of streams that have actually produced frames.
+            if (bestState == kCameraStateIdle ||
+                actMs > winningMs ||
+                (actMs == winningMs && frameLive && !bestFromFrame)) {
+                bestState = st;
+                winningMs = actMs;
+                bestFromFrame = frameLive;
+            }
+        }
+
+        // Pass 2: aggregate active stream count and pick the primary preview target dimensions.
+        if (bestState != kCameraStateIdle) {
+            uint64_t bestPreviewArea = 0;
+            uint64_t bestAnyArea = 0;
+            uint32_t anyW = 0, anyH = 0;
+            bool chosenFromFrame = false;
+
+            for (const auto& e : g_streams) {
+                if (!e.stream) continue;
+                if (!facing_matches_filter(e.facing, filterMode)) continue;
+                if (facing_to_camera_state(e.facing) != bestState) continue;
+
+                const bool frameLive = e.hasFrame && nowMs >= e.lastFrameMs &&
+                                       (nowMs - e.lastFrameMs) <= kStreamActiveTimeoutMs;
+                const bool cfgLive = !e.hasFrame && e.isPreviewFormat &&
+                                     e.width >= 160 && e.height >= 120 &&
+                                     nowMs >= e.configuredMs &&
+                                     (nowMs - e.configuredMs) <= kStreamActiveTimeoutMs;
+                if (!frameLive && !cfgLive) continue;
+
+                const uint64_t actMs = frameLive ? e.lastFrameMs : e.configuredMs;
+                if (actMs > bestActMs) bestActMs = actMs;
+                bestStreams++;
+
+                if (e.width >= 160 && e.height >= 120) {
+                    const uint64_t area = static_cast<uint64_t>(e.width) * static_cast<uint64_t>(e.height);
+                    const bool previewSized = (e.width <= 2560 && e.height <= 2560);
+                    if (previewSized) {
+                        if ((frameLive && !chosenFromFrame) ||
+                            (frameLive == chosenFromFrame && area > bestPreviewArea)) {
+                            bestPreviewArea = area;
+                            bestW = e.width;
+                            bestH = e.height;
+                            chosenFromFrame = frameLive;
+                        }
+                    } else if (area > bestAnyArea) {
+                        bestAnyArea = area;
+                        anyW = e.width;
+                        anyH = e.height;
+                    }
+                }
+            }
+
+            if (bestW == 0 && anyW > 0) {
+                bestW = anyW;
+                bestH = anyH;
+            }
+        }
+    }
+
+    shmsource_update_camera_state(bestState, bestStreams, bestW, bestH, bestActMs);
+}
 
 void bind_stream_facing(const void* stream, uint32_t facing, int32_t sensorOrientation,
                         const char* camId, const char* via)
@@ -291,6 +437,8 @@ void bind_stream_facing(const void* stream, uint32_t facing, int32_t sensorOrien
     if (!stream || facing == kLensFacingUnknown) return;
 
     bool isNewOrChanged = false;
+    const uint64_t nowNs = mono_ns();
+    const uint64_t nowMs = nowNs / 1000000ull;
     {
         RingWrite guard(&g_streamAccess);
         if (!guard) return;
@@ -306,12 +454,17 @@ void bind_stream_facing(const void* stream, uint32_t facing, int32_t sensorOrien
                 if (e.updatedNs < slot->updatedNs) slot = &e;
             }
         }
-        isNewOrChanged = (slot->stream != stream || slot->facing != facing ||
+        const bool sameStream = (slot->stream == stream);
+        isNewOrChanged = (!sameStream || slot->facing != facing ||
                           slot->sensorOrientation != sensorOrientation);
+        if (!sameStream) {
+            memset(slot, 0, sizeof(*slot));
+        }
         slot->stream = stream;
         slot->facing = facing;
         slot->sensorOrientation = sensorOrientation;
-        slot->updatedNs = mono_ns();
+        slot->updatedNs = nowNs;
+        slot->configuredMs = nowMs;
         strncpy(slot->camId, camId ? camId : "?", sizeof(slot->camId) - 1);
         slot->camId[sizeof(slot->camId) - 1] = '\0';
     }
@@ -323,20 +476,68 @@ void bind_stream_facing(const void* stream, uint32_t facing, int32_t sensorOrien
     }
 }
 
+void record_stream_hal_geometry(const void* stream, uint32_t width, uint32_t height,
+                                bool previewFormat, uint64_t nowMs)
+{
+    if (!stream || width < 160 || height < 120) return;
+
+    uint32_t threadFacing = kLensFacingUnknown;
+    int32_t threadOri = 90;
+    char threadCamId[16]{};
+    const bool haveThreadCfg = read_thread_config(gettid(), &threadFacing, &threadOri, threadCamId);
+
+    RingWrite guard(&g_streamAccess);
+    if (!guard) return;
+
+    StreamFacingEntry* slot = nullptr;
+    for (auto& e : g_streams) {
+        if (e.stream == stream) { slot = &e; break; }
+        if (!e.stream && !slot) slot = &e;
+    }
+    if (!slot) {
+        slot = &g_streams[0];
+        for (auto& e : g_streams) {
+            if (e.updatedNs < slot->updatedNs) slot = &e;
+        }
+    }
+    if (slot->stream != stream) {
+        if (!haveThreadCfg) return;
+        memset(slot, 0, sizeof(*slot));
+        slot->stream = stream;
+        slot->facing = threadFacing;
+        slot->sensorOrientation = threadOri;
+        strncpy(slot->camId, threadCamId, sizeof(slot->camId) - 1);
+        slot->camId[sizeof(slot->camId) - 1] = '\0';
+    }
+    slot->updatedNs = nowMs * 1000000ull;
+    slot->configuredMs = nowMs;
+    if (!slot->hasFrame || slot->width == 0 || slot->height == 0) {
+        slot->width = width;
+        slot->height = height;
+    }
+    if (previewFormat) {
+        slot->isPreviewFormat = true;
+    }
+}
+
 void unbind_stream(const void* stream)
 {
     if (!stream) return;
-    RingWrite guard(&g_streamAccess);
-    if (!guard) return;
-    for (auto& e : g_streams) {
-        if (e.stream == stream) {
-            e.stream = nullptr;
-            e.facing = kLensFacingUnknown;
-            e.sensorOrientation = 90;
-            e.updatedNs = 0;
-            e.camId[0] = '\0';
-            return;
+    bool removed = false;
+    {
+        RingWrite guard(&g_streamAccess);
+        if (!guard) return;
+        for (auto& e : g_streams) {
+            if (e.stream == stream) {
+                memset(&e, 0, sizeof(e));
+                e.sensorOrientation = 90;
+                removed = true;
+                break;
+            }
         }
+    }
+    if (removed) {
+        recompute_and_publish_camera_state(mono_ms());
     }
 }
 
@@ -471,18 +672,30 @@ int32_t lens_filter_on_hal_configure_streams(void* thiz, const void* sessionPara
 
     CameraStreamHead* patched[16]{};
     uint32_t patchedCount = 0;
+    struct ConfiguredPreview {
+        void*    c3s;
+        uint32_t w;
+        uint32_t h;
+    };
+    ConfiguredPreview previews[16]{};
+    uint32_t previewCount = 0;
 
     if (active && streamListRaw && g_streamCast && g_streamGetUsage) {
         auto* cfg = static_cast<CameraStreamConfigHead*>(streamListRaw);
         const uint32_t n = cfg->numStreams;
         if (cfg->streams && n > 0 && n <= 32) {
-            for (uint32_t i = 0; i < n && patchedCount < 16; ++i) {
+            for (uint32_t i = 0; i < n; ++i) {
                 CameraStreamHead* s = cfg->streams[i];
                 if (!s) continue;
-                if (s->streamType != 0 || s->format != kFmtImplDef) continue;
+                if (s->streamType != 0) continue;
                 if (s->width < 160 || s->height < 120) continue;
 
                 void* c3s = g_streamCast(s);
+                if (c3s && is_preview_like_format(s->format) && previewCount < 16) {
+                    previews[previewCount++] = { c3s, s->width, s->height };
+                }
+
+                if (s->format != kFmtImplDef || patchedCount >= 16) continue;
                 const uint64_t usage = c3s ? g_streamGetUsage(c3s) : 0;
                 if ((usage & kPreviewMask) != 0 && (usage & kExcludeMask) == 0) {
                     s->format = kFmtYuv420888;
@@ -504,6 +717,14 @@ int32_t lens_filter_on_hal_configure_streams(void* thiz, const void* sessionPara
             patched[i]->format = kFmtImplDef;
         }
         rc = g_origHalConfigureStreams(thiz, sessionParams, streamListRaw, surfaceIds, logId);
+    }
+
+    if (active && rc == 0 && previewCount > 0) {
+        const uint64_t nowMs = mono_ms();
+        for (uint32_t i = 0; i < previewCount; ++i) {
+            record_stream_hal_geometry(previews[i].c3s, previews[i].w, previews[i].h, true, nowMs);
+        }
+        recompute_and_publish_camera_state(nowMs);
     }
     return rc;
 }
@@ -605,6 +826,7 @@ bool lens_filter_remove()
     if (g_hookConfigureQueue.installed && hook_remove(&g_hookConfigureQueue) != HookResult::Ok) ok = false;
     if (g_hookFinishConfig.installed && hook_remove(&g_hookFinishConfig) != HookResult::Ok) ok = false;
     if (g_hookConfigureStreams.installed && hook_remove(&g_hookConfigureStreams) != HookResult::Ok) ok = false;
+    shmsource_update_camera_state(kCameraStateIdle, 0, 0, 0, 0);
     return ok;
 }
 
@@ -632,6 +854,43 @@ bool lens_filter_allows(const void* stream, uint32_t filterMode, uint32_t* outFa
     if (filterMode == kLensFilterFront) return facing == kLensFacingFront;
     if (filterMode == kLensFilterBack)  return facing == kLensFacingBack;
     return true;
+}
+
+void lens_filter_on_frame_activity(const void* stream, uint32_t width, uint32_t height)
+{
+    if (!stream || width < 160 || height < 120) return;
+
+    const uint64_t nowMs = mono_ms();
+    bool stateChanged = false;
+    {
+        RingWrite guard(&g_streamAccess);
+        if (!guard) return;
+        for (auto& e : g_streams) {
+            if (e.stream == stream) {
+                if (!e.hasFrame || e.width != width || e.height != height) {
+                    stateChanged = true;
+                }
+                e.hasFrame = true;
+                e.isPreviewFormat = true;
+                e.width = width;
+                e.height = height;
+                e.lastFrameMs = nowMs;
+                e.updatedNs = nowMs * 1000000ull;
+                break;
+            }
+        }
+    }
+
+    const uint32_t curFilter = shmsource_lens_filter();
+    const uint32_t curEnabled = shmsource_substitute_enabled() ? 1u : 0u;
+    const uint64_t lastEval = __atomic_load_n(&g_lastStateEvalMs, __ATOMIC_ACQUIRE);
+    const bool policyChanged =
+        (curFilter != __atomic_load_n(&g_lastEvalFilter, __ATOMIC_ACQUIRE)) ||
+        (curEnabled != __atomic_load_n(&g_lastEvalEnabled, __ATOMIC_ACQUIRE));
+
+    if (stateChanged || policyChanged || nowMs < lastEval || (nowMs - lastEval) >= kFrameEvalIntervalMs) {
+        recompute_and_publish_camera_state(nowMs);
+    }
 }
 
 }  // namespace recam

@@ -26,6 +26,7 @@
 #include "target.hpp"
 #include "decoder.hpp"
 #include "scale.hpp"
+#include "scmc_server.hpp"
 #include "../common/control.hpp"
 #include "../common/shmframe.hpp"
 #include "../common/ring_access.hpp"
@@ -108,6 +109,15 @@ static bool                g_streamLive = false;
 static int                 g_listenFd   = -1;
 static int                 g_scamListenFd = -1;
 static char                g_clientIp[40] = {0};
+static recam::ScmcServer   g_scmcServer;
+
+struct PendingProbe {
+    int         fd = -1;
+    char        ip[40] = {0};
+    const char* sourceName = "";
+    uint64_t    acceptedNs = 0;
+};
+static std::vector<PendingProbe> g_pendingProbes;
 
 static int open_tcp_listener(uint32_t bindAddrHostOrder, uint16_t port, const char* label)
 {
@@ -126,7 +136,7 @@ static int open_tcp_listener(uint32_t bindAddrHostOrder, uint16_t port, const ch
     a.sin_port        = htons(port);
 
     if (bind(fd, reinterpret_cast<sockaddr*>(&a), sizeof(a)) != 0 ||
-        listen(fd, 4) != 0) {
+        listen(fd, 16) != 0) {
         KITTY_LOGE("feed: cannot listen on %s port %u: %s", label, port, strerror(errno));
         close(fd);
         return -1;
@@ -138,40 +148,23 @@ static void start_listener()
 {
     g_listenFd = open_tcp_listener(INADDR_LOOPBACK, kListenPort, "127.0.0.1");
     if (g_listenFd >= 0) {
-        KITTY_LOGI("feed: listening on 127.0.0.1:%u (SCAM v1 / Annex-B / FLV)", kListenPort);
+        KITTY_LOGI("feed: listening on 127.0.0.1:%u (SCAM v1 / SCMC / Annex-B / FLV)", kListenPort);
     }
     if (g_scamListenPort > 0) {
         g_scamListenFd = open_tcp_listener(INADDR_ANY, g_scamListenPort, "0.0.0.0");
         if (g_scamListenFd >= 0) {
-            KITTY_LOGI("feed: listening on 0.0.0.0:%u for direct SCAM v1 iOS camera stream",
+            KITTY_LOGI("feed: listening on 0.0.0.0:%u for SCAM v1 video & SCMC control connections",
                        g_scamListenPort);
         }
     }
 }
 
-static bool accept_from(int listenFd, const char* sourceName)
+static bool attach_video_client(int fd, const char* ipBuf, const char* sourceName)
 {
-    if (listenFd < 0) return false;
-    sockaddr_in peer{};
-    socklen_t peerLen = sizeof(peer);
-    const int fd = accept4(listenFd, reinterpret_cast<sockaddr*>(&peer), &peerLen, SOCK_CLOEXEC);
-    if (fd < 0) {
-        static int warned = 0;
-        if (errno != EAGAIN && errno != EWOULDBLOCK && warned++ < 3)
-            KITTY_LOGE("feed: accept4(%s): %s", sourceName, strerror(errno));
-        return false;
-    }
-
-    int one = 1;
-    setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &one, sizeof(one));
-    int rcvBuf = 8 * 1024 * 1024;
-    setsockopt(fd, SOL_SOCKET, SO_RCVBUF, &rcvBuf, sizeof(rcvBuf));
     int actualRcvBuf = 0;
     socklen_t actualLen = sizeof(actualRcvBuf);
     getsockopt(fd, SOL_SOCKET, SO_RCVBUF, &actualRcvBuf, &actualLen);
 
-    char ipBuf[40] = {0};
-    inet_ntop(AF_INET, &peer.sin_addr, ipBuf, sizeof(ipBuf));
     if (g_streamLive) {
         KITTY_LOGI("feed: replacing existing sender (%s) with new %s sender %s (SO_RCVBUF=%d)",
                    g_clientIp[0] ? g_clientIp : "?", sourceName, ipBuf, actualRcvBuf);
@@ -192,13 +185,113 @@ static bool accept_from(int listenFd, const char* sourceName)
     return true;
 }
 
-// Always check listeners even when g_streamLive is true so a fresh sender cleanly
-// preempts any stale/frozen connection instead of deadlocking the listener.
+// Peek up to 4 bytes without blocking to route "SCMC" control subscribers separately from video streams.
+// Returns 1 if routed to video stream, 0 if routed to SCMC or closed, -1 if still waiting for bytes.
+static int try_route_client(int fd, const char* ipBuf, const char* sourceName)
+{
+    uint8_t peek[4]{};
+    const ssize_t n = recv(fd, peek, sizeof(peek), MSG_PEEK | MSG_DONTWAIT);
+    if (n == 4) {
+        if (memcmp(peek, "SCMC", 4) == 0) {
+            g_scmcServer.add_client(fd, ipBuf);
+            return 0;
+        }
+        return attach_video_client(fd, ipBuf, sourceName) ? 1 : 0;
+    }
+    if (n > 0) {
+        if (memcmp(peek, "SCMC", static_cast<size_t>(n)) != 0) {
+            return attach_video_client(fd, ipBuf, sourceName) ? 1 : 0;
+        }
+        return -1;
+    }
+    if (n == 0) {
+        close(fd);
+        return 0;
+    }
+    if (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR) {
+        return -1;
+    }
+    close(fd);
+    return 0;
+}
+
+static bool accept_from(int listenFd, const char* sourceName)
+{
+    if (listenFd < 0) return false;
+    bool acceptedVideo = false;
+    for (int iter = 0; iter < 16; ++iter) {
+        sockaddr_in peer{};
+        socklen_t peerLen = sizeof(peer);
+        const int fd = accept4(listenFd, reinterpret_cast<sockaddr*>(&peer), &peerLen,
+                               SOCK_NONBLOCK | SOCK_CLOEXEC);
+        if (fd < 0) {
+            static int warned = 0;
+            if (errno != EAGAIN && errno != EWOULDBLOCK && warned++ < 3)
+                KITTY_LOGE("feed: accept4(%s): %s", sourceName, strerror(errno));
+            break;
+        }
+
+        int one = 1;
+        setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &one, sizeof(one));
+        int rcvBuf = 8 * 1024 * 1024;
+        setsockopt(fd, SOL_SOCKET, SO_RCVBUF, &rcvBuf, sizeof(rcvBuf));
+
+        char ipBuf[40] = {0};
+        inet_ntop(AF_INET, &peer.sin_addr, ipBuf, sizeof(ipBuf));
+
+        const int routed = try_route_client(fd, ipBuf, sourceName);
+        if (routed == 1) {
+            acceptedVideo = true;
+        } else if (routed == -1) {
+            if (g_pendingProbes.size() >= 16) {
+                close(g_pendingProbes.front().fd);
+                g_pendingProbes.erase(g_pendingProbes.begin());
+            }
+            PendingProbe p{};
+            p.fd = fd;
+            strncpy(p.ip, ipBuf, sizeof(p.ip) - 1);
+            p.sourceName = sourceName;
+            p.acceptedNs = now_ns();
+            g_pendingProbes.push_back(p);
+        }
+    }
+    return acceptedVideo;
+}
+
+static bool poll_pending_probes()
+{
+    if (g_pendingProbes.empty()) return false;
+    bool acceptedVideo = false;
+    const uint64_t now = now_ns();
+    constexpr uint64_t kProbeTimeoutNs = 2000ull * 1000 * 1000;
+
+    for (auto it = g_pendingProbes.begin(); it != g_pendingProbes.end(); ) {
+        const int routed = try_route_client(it->fd, it->ip, it->sourceName);
+        if (routed == 1) {
+            acceptedVideo = true;
+            it = g_pendingProbes.erase(it);
+        } else if (routed == 0) {
+            it = g_pendingProbes.erase(it);
+        } else if (now > it->acceptedNs && (now - it->acceptedNs) >= kProbeTimeoutNs) {
+            KITTY_LOGW("feed: closing silent connection from %s after probe timeout", it->ip);
+            close(it->fd);
+            it = g_pendingProbes.erase(it);
+        } else {
+            ++it;
+        }
+    }
+    return acceptedVideo;
+}
+
+// Always check listeners even when g_streamLive is true so a fresh sender or SCMC control
+// subscriber is accepted immediately without interrupting unrelated connections.
 static bool poll_listener()
 {
-    if (accept_from(g_scamListenFd, "SCAM")) return true;
-    if (accept_from(g_listenFd, "local")) return true;
-    return false;
+    bool acceptedVideo = false;
+    if (accept_from(g_scamListenFd, "SCAM")) acceptedVideo = true;
+    if (accept_from(g_listenFd, "local"))    acceptedVideo = true;
+    if (poll_pending_probes())               acceptedVideo = true;
+    return acceptedVideo;
 }
 
 static void produce_pattern(uint8_t* dst, uint32_t w, uint32_t h, uint64_t frameNo)
@@ -348,6 +441,7 @@ static Outcome attach_and_feed()
     if (g_noTestPattern) {
         clear_all_lanes(h);
     }
+    g_scmcServer.set_shm_header(h);
 
     // Desktop verifies this acknowledgement against recam status before reporting
     // success. Keep stdout available even when platform logcat omits an error.
@@ -554,13 +648,16 @@ static Outcome attach_and_feed()
         }
 
         if (g_noTestPattern) {
-            // Silent idle mode: wait on all listening sockets without burning CPU or publishing bars.
-            pollfd pfds[2]{};
-            nfds_t count = 0;
-            if (g_scamListenFd >= 0) pfds[count++] = {g_scamListenFd, POLLIN, 0};
-            if (g_listenFd >= 0)     pfds[count++] = {g_listenFd, POLLIN, 0};
-            if (count > 0) poll(pfds, count, 20);
-            else           usleep(20000);
+            // Silent idle mode: wait on all listening & pending probe sockets without burning CPU.
+            std::vector<pollfd> pfds;
+            pfds.reserve(2 + g_pendingProbes.size());
+            if (g_scamListenFd >= 0) pfds.push_back({g_scamListenFd, POLLIN, 0});
+            if (g_listenFd >= 0)     pfds.push_back({g_listenFd, POLLIN, 0});
+            for (const auto& p : g_pendingProbes) {
+                pfds.push_back({p.fd, POLLIN, 0});
+            }
+            if (!pfds.empty()) poll(pfds.data(), pfds.size(), 20);
+            else               usleep(20000);
             continue;
         }
 
@@ -571,6 +668,7 @@ static Outcome attach_and_feed()
         else                  deadline = after;   // behind: drop the debt, do not spiral
     }
 
+    g_scmcServer.set_shm_header(nullptr);
     if (g_noTestPattern) {
         clear_all_lanes(h);
         __atomic_store_n(&h->streamConnected, 0u, __ATOMIC_RELEASE);
@@ -596,6 +694,7 @@ int recam::cli::feed(int argc, char** argv)
     signal(SIGINT, on_signal);
     signal(SIGTERM, on_signal);
     signal(SIGHUP, SIG_IGN);
+    signal(SIGPIPE, SIG_IGN);
 
     g_noTestPattern = false;
     g_hasInitialFilter = false;
@@ -647,6 +746,7 @@ int recam::cli::feed(int argc, char** argv)
         g_decoder.close();
         return 1;
     }
+    g_scmcServer.start();
 
     int rc = 0;
     while (!g_stop) {
@@ -656,6 +756,11 @@ int recam::cli::feed(int argc, char** argv)
         usleep(200000);   // the payload was just re-injected; let it settle
     }
 
+    g_scmcServer.stop();
+    for (auto& p : g_pendingProbes) {
+        if (p.fd >= 0) close(p.fd);
+    }
+    g_pendingProbes.clear();
     g_stream.close();
     g_decoder.close();
     if (g_listenFd >= 0) close(g_listenFd);

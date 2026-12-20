@@ -294,6 +294,7 @@ class MainActivity : AppCompatActivity() {
     private fun localizedCodecName(rawCodecName: String): String = when (rawCodecName) {
         "CONNECTED" -> getString(R.string.codec_connected)
         "NONE" -> getString(R.string.codec_none)
+        "H.265" -> getString(R.string.codec_h265)
         else -> rawCodecName
     }
 

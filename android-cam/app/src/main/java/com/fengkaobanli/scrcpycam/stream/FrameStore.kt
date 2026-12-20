@@ -345,6 +345,7 @@ class FrameStore(
         val codecStr = when {
             !active -> "NONE"
             lastCodec == ScamProtocol.CODEC_H264 -> "H.264"
+            lastCodec == ScamProtocol.CODEC_H265 -> "H.265"
             lastCodec == ScamProtocol.CODEC_RAW_NV12 -> "RAW NV12"
             lastCodec == ScamProtocol.CODEC_JPEG -> "JPEG"
             else -> "CONNECTED"

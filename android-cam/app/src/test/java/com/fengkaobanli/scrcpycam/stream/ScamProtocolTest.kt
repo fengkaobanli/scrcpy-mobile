@@ -196,6 +196,28 @@ class ScamProtocolTest {
     }
 
     @Test
+    fun encodeAndParseHeader_h265CodecExact() {
+        val header = ScamProtocol.ScamHeader(
+            version = 1,
+            codec = ScamProtocol.CODEC_H265,
+            flags = ScamProtocol.FLAG_KEYFRAME or ScamProtocol.FLAG_CONFIG,
+            rotationQuarters = 1,
+            width = 1920,
+            height = 1080,
+            ptsMs = 54321L,
+            payloadLen = 4096,
+        )
+        val raw = ScamProtocol.encodeHeader(header)
+        assertEquals(0x04.toByte(), raw[5])
+        val parsed = ScamProtocol.parseHeader(raw)
+        assertEquals(header, parsed)
+        assertEquals("H.265", parsed.codecDisplayName())
+        assertTrue(parsed.isKeyframe)
+        assertTrue(parsed.isConfig)
+        assertEquals(90, parsed.rotationDegrees)
+    }
+
+    @Test
     fun encodeAndParseHeader_rawNv12CodecExact() {
         val header720p = ScamProtocol.ScamHeader(
             version = 1,

@@ -12,7 +12,7 @@
     <string name="status_recam_no_root">未检测到 Root 权限（系统级 ReCam 需要 Root，可授权或切换为 LSPosed 模式）</string>
     <string name="status_recam_partial">系统级 ReCam 状态异常 · Root：%1$s · 注入：%2$s（%3$d 钩子）· Feeder：%4$s</string>
     <string name="status_recam_error">系统级 ReCam 异常：%1$s</string>
-    <string name="status_jpeg_warning">当前 iPhone 端推送的是 JPEG 帧，硬件转码不可用；请在 iPhone 端切换为 H.264 或 RAW NV12 模式以获得低延迟高清画质</string>
+    <string name="status_jpeg_warning">当前 iPhone 端推送的是 JPEG 帧，硬件转码不可用；请在 iPhone 端切换为 H.265 全 I 帧、H.264 或 RAW NV12 模式以获得低延迟高清画质</string>
 
     <string name="state_yes">正常</string>
     <string name="state_no">未就绪</string>
@@ -74,6 +74,7 @@
 
     <string name="codec_connected">已连接</string>
     <string name="codec_none">无</string>
+    <string name="codec_h265">H.265 全 I 帧</string>
     <string name="stream_metrics_format">%1$s · %2$dx%3$d · %4$.1f FPS</string>
     <string name="stream_metrics_with_bitrate_format">%1$s · %2$dx%3$d · %4$.1f FPS · %5$s</string>
 
@@ -86,12 +87,12 @@
     <string name="notif_text_streaming">%1$s · %2$s · 来源 %3$s</string>
     <string name="notif_text_waiting">等待 iPhone 推流 · 空闲直通物理相机 · 范围：%1$s</string>
     <string name="notif_text_bypassed">已连接 %1$s · 虚拟相机已关闭（直通物理相机）</string>
-    <string name="notif_text_jpeg_warning">检测到 JPEG 推流无法转码，请在 iPhone 端切换为 H.264 或 RAW NV12 模式</string>
+    <string name="notif_text_jpeg_warning">检测到 JPEG 推流无法转码，请在 iPhone 端切换为 H.265、H.264 或 RAW NV12 模式</string>
 
     <string name="notif_permission_title">开启通知权限</string>
     <string name="notif_permission_message">授予通知权限后，可在通知栏实时查看本机 IP、连接状态与帧率，并支持随时一键停止服务。</string>
     <string name="notif_permission_allow">去授权</string>
     <string name="notif_permission_later">暂不开启</string>
 
-    <string name="usage_guide">1. 推荐使用「系统级 ReCam（Root）」模式：无需在 LSPosed 中勾选任何目标应用，点击「启动接收服务」并授予 Root 权限即可全局生效。\n2. 可按需选择接管范围（全部镜头 / 仅前置摄像头 / 仅后置摄像头），支持在预览过程中实时热切换。\n3. 复制上方本机 IP:端口，在 iPhone 端 Scrcpy Remote（推荐低延迟 H.264 全 I 帧 / 高清 H.264 / 无压缩 RAW NV12 模式）开始推流即可替换相机画面。\n4. 停止推流超过 3 秒、关闭「启用虚拟相机接管」开关或停止服务后，系统相机立即恢复为真实物理镜头，绝不显示彩条。</string>
+    <string name="usage_guide">1. 推荐使用「系统级 ReCam（Root）」模式：无需在 LSPosed 中勾选任何目标应用，点击「启动接收服务」并授予 Root 权限即可全局生效。\n2. 可按需选择接管范围（全部镜头 / 仅前置摄像头 / 仅后置摄像头），支持在预览过程中实时热切换。\n3. 复制上方本机 IP:端口，在 iPhone 端 Scrcpy Remote（推荐 H.265 全 I 帧 / 低延迟 H.264 全 I 帧 / 高清 H.264 / 无压缩 RAW NV12 模式）开始推流即可替换相机画面。\n4. 停止推流超过 3 秒、关闭「启用虚拟相机接管」开关或停止服务后，系统相机立即恢复为真实物理镜头，绝不显示彩条。</string>
 </resources>

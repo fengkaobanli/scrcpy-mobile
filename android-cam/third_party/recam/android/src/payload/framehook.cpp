@@ -294,6 +294,11 @@ extern "C" int64_t recam_on_return_buffer(void* thiz, const void* buffer,
         uint32_t streamFacing = kLensFacingUnknown;
         int32_t  streamSensorOri = 90;
 
+        if (sb.status == 0 && sb.buffer && framehook_format_supported(afmt) &&
+            camera_geometry_supported(static_cast<uint32_t>(aw), static_cast<uint32_t>(ah))) {
+            lens_filter_on_frame_activity(thiz, static_cast<uint32_t>(aw), static_cast<uint32_t>(ah));
+        }
+
         if (!subEnabled)                        skip = "bypassed";
         else if (!g_shm && (!allowBars || !g_bars)) skip = "no source";
         else if (sb.status != 0)                skip = "buffer status error";

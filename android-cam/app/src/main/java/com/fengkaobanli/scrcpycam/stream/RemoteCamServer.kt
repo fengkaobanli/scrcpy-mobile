@@ -185,8 +185,9 @@ class RemoteCamServer(
                         }
                     }
 
-                    ScamProtocol.CODEC_H264 -> {
-                        if (recamActive) {
+                    ScamProtocol.CODEC_H264, ScamProtocol.CODEC_H265 -> {
+                        val isHevc = hdr.codec == ScamProtocol.CODEC_H265
+                        if (recamActive && !isHevc) {
                             recamBridge?.onH264Packet(
                                 annexBData = packet.payload,
                                 width = hdr.width,
@@ -202,6 +203,7 @@ class RemoteCamServer(
                                 height = hdr.height,
                                 ptsMs = hdr.ptsMs,
                                 isConfigFlag = hdr.isConfig,
+                                isHevc = isHevc,
                             )
                             if (yuv != null) {
                                 frameStore.publishYuvFrame(
@@ -210,7 +212,7 @@ class RemoteCamServer(
                                     rotationQuarters = hdr.rotationQuarters,
                                     mirrorHorizontal = hdr.mirrorHorizontal,
                                     yuv420 = yuv,
-                                    codec = ScamProtocol.CODEC_H264,
+                                    codec = hdr.codec,
                                     wireBytes = packetWireBytes,
                                 )
                             } else if (hdr.isConfig) {
@@ -221,7 +223,7 @@ class RemoteCamServer(
                                     height = hdr.height,
                                     rotationQuarters = hdr.rotationQuarters,
                                     mirrorHorizontal = hdr.mirrorHorizontal,
-                                    codec = ScamProtocol.CODEC_H264,
+                                    codec = hdr.codec,
                                     wireBytes = packetWireBytes,
                                 )
                             }
@@ -233,7 +235,7 @@ class RemoteCamServer(
                                 height = hdr.height,
                                 rotationQuarters = hdr.rotationQuarters,
                                 mirrorHorizontal = hdr.mirrorHorizontal,
-                                codec = ScamProtocol.CODEC_H264,
+                                codec = hdr.codec,
                                 wireBytes = packetWireBytes,
                             )
                         }
