@@ -308,15 +308,20 @@ object RecamEngineManager {
     }
 
     private fun queryStatusInternal(rootKnown: Boolean?): RecamRuntimeStatus {
-        val hasRoot = rootKnown ?: checkRootAvailable()
-        if (!hasRoot) {
+        if (rootKnown == false) {
             return RecamRuntimeStatus(rootAvailable = false)
         }
-        val res = runSu("[ -x '$REMOTE_BIN' ] && '$REMOTE_BIN' status", timeoutMs = 4000L)
-        if (res.exitCode != 0 || res.stdout.isBlank()) {
+        // Combine root check and status query into a single `su` invocation to halve process forks.
+        val cmd = "if [ -x '$REMOTE_BIN' ]; then '$REMOTE_BIN' status; else echo '__RECAM_ROOT_NO_BIN__'; fi"
+        val res = runSu(cmd, timeoutMs = 4000L)
+        if (res.stdout.contains("__RECAM_ROOT_NO_BIN__")) {
             return RecamRuntimeStatus(rootAvailable = true)
         }
-        return parseStatusJson(res.stdout, rootAvailable = true)
+        if (res.exitCode == 0 && res.stdout.contains('{')) {
+            return parseStatusJson(res.stdout, rootAvailable = true)
+        }
+        val hasRoot = rootKnown ?: checkRootAvailable()
+        return RecamRuntimeStatus(rootAvailable = hasRoot)
     }
 
     internal fun parseStatusJson(jsonText: String, rootAvailable: Boolean = true): RecamRuntimeStatus {

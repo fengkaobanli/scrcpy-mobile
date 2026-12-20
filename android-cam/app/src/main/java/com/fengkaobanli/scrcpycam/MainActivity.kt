@@ -63,13 +63,15 @@ class MainActivity : AppCompatActivity() {
 
     override fun onStart() {
         super.onStart()
-        ServiceStateBus.previewVisible = true
+        ServiceStateBus.setUiForeground(true)
         refreshLocalEndpoints()
-        probeRecamStatusAsync()
+        if (!ServiceStateBus.status.value.serviceRunning) {
+            probeRecamStatusAsync()
+        }
     }
 
     override fun onStop() {
-        ServiceStateBus.previewVisible = false
+        ServiceStateBus.setUiForeground(false)
         super.onStop()
     }
 
@@ -109,6 +111,8 @@ class MainActivity : AppCompatActivity() {
                     R.string.desc_engine_lsposed
                 }
             )
+            binding.tvRecamLifecycleHint.visibility =
+                if (cfg.engine == VirtualCamEngine.SYSTEM_RECAM) View.VISIBLE else View.GONE
             val lensChipId = when (cfg.lensFilter) {
                 LensFilterMode.ALL -> R.id.chipLensAll
                 LensFilterMode.FRONT_ONLY -> R.id.chipLensFront
@@ -162,6 +166,8 @@ class MainActivity : AppCompatActivity() {
                     R.string.desc_engine_lsposed
                 }
             )
+            binding.tvRecamLifecycleHint.visibility =
+                if (engine == VirtualCamEngine.SYSTEM_RECAM) View.VISIBLE else View.GONE
             updateConfig(currentConfig.copy(engine = engine))
             renderEngineBanner(lastSnapshot.copy(config = currentConfig))
             if (serviceRunning) {

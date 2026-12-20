@@ -18,6 +18,7 @@ namespace recam {
 namespace {
 
 constexpr uint64_t kPollIntervalMs      = 50ull;
+constexpr uint64_t kIdlePollIntervalMs  = 750ull;  // Low-power idle poll when no SCMC clients are connected
 constexpr uint64_t kActivateDebounceMs  = 80ull;   // <= 100-150ms fast wake & lens switch
 constexpr uint64_t kIdleDebounceMs      = 1600ull; // ~1.5-2.0s hold before emitting IDLE
 constexpr uint64_t kActivityTimeoutMs   = 1800ull; // ~1.8-2.0s fallback when disconnect hook missed
@@ -378,6 +379,7 @@ void ScmcServer::run_loop()
 
     while (mRunning.load()) {
         std::vector<pollfd> pfds;
+        bool hasClients = false;
         {
             std::lock_guard<std::mutex> lock(mMutex);
             if (!mIncoming.empty()) {
@@ -387,6 +389,7 @@ void ScmcServer::run_loop()
                 mIncoming.clear();
             }
 
+            hasClients = !mClients.empty();
             pfds.reserve(mClients.size() + 1);
             if (mWakePipe[0] >= 0) {
                 pfds.push_back({mWakePipe[0], POLLIN, 0});
@@ -398,9 +401,10 @@ void ScmcServer::run_loop()
             }
         }
 
-        const int ready = pfds.empty() ? 0 : ::poll(pfds.data(), pfds.size(), static_cast<int>(kPollIntervalMs));
+        const uint64_t targetPollMs = (hasClients || mHasPending) ? kPollIntervalMs : kIdlePollIntervalMs;
+        const int ready = pfds.empty() ? 0 : ::poll(pfds.data(), pfds.size(), static_cast<int>(targetPollMs));
         if (pfds.empty()) {
-            usleep(static_cast<useconds_t>(kPollIntervalMs * 1000ull));
+            usleep(static_cast<useconds_t>(targetPollMs * 1000ull));
         }
 
         if (ready > 0) {

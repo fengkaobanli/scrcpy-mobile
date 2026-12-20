@@ -11,6 +11,7 @@ import android.content.pm.ServiceInfo
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Matrix
+import android.net.wifi.WifiManager
 import android.os.Build
 import android.os.IBinder
 import android.os.PowerManager
@@ -21,6 +22,7 @@ import com.fengkaobanli.scrcpycam.MainActivity
 import com.fengkaobanli.scrcpycam.R
 import java.util.concurrent.Executors
 import java.util.concurrent.ScheduledExecutorService
+import java.util.concurrent.ScheduledFuture
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
@@ -76,8 +78,16 @@ class RemoteCamForegroundService : Service() {
 
     private var remoteCamServer: RemoteCamServer? = null
     private var loopbackRelayServer: LoopbackRelayServer? = null
+    private val lockSync = Any()
     private var wakeLock: PowerManager.WakeLock? = null
+    private var wakeLockAcquiredAtUptimeMs: Long = 0L
+    private var wifiLock: WifiManager.WifiLock? = null
+
+    private val schedulerLock = Any()
     private var scheduler: ScheduledExecutorService? = null
+    private var pendingTickFuture: ScheduledFuture<*>? = null
+    private val statusTickInFlight = AtomicBoolean(false)
+    private val immediateRefreshRequested = AtomicBoolean(false)
 
     private val engineExecutor = Executors.newSingleThreadExecutor { r ->
         Thread(r, "RemoteCam-RecamEngine").apply { isDaemon = true }
@@ -98,10 +108,16 @@ class RemoteCamForegroundService : Service() {
     private var lastObservedLensFilter: LensFilterMode = LensFilterMode.ALL
     private var lastObservedRotation: Int = VirtualCamConfig.ROTATION_AUTO
     private var lastObservedMirror: Boolean = false
+    @Volatile
+    private var lastNotificationSignature: String? = null
 
     private val frameListener: () -> Unit = {
         maybeHandleConfigChange()
         maybeSchedulePreviewUpdate()
+    }
+
+    private val uiForegroundListener: (Boolean) -> Unit = { foreground ->
+        onUiForegroundChanged(foreground)
     }
 
     override fun onBind(intent: Intent?): IBinder? = null
@@ -109,13 +125,13 @@ class RemoteCamForegroundService : Service() {
     override fun onCreate() {
         super.onCreate()
         createNotificationChannel()
-        acquireWakeLock()
         val cfg = ServiceStateBus.loadConfig(this)
         lastObservedEnabled = cfg.enabled
         lastObservedLensFilter = cfg.lensFilter
         lastObservedRotation = cfg.rotationOverrideDegrees
         lastObservedMirror = cfg.mirrorHorizontal
         ServiceStateBus.frameStore.addListener(frameListener)
+        ServiceStateBus.addUiForegroundListener(uiForegroundListener)
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -144,6 +160,34 @@ class RemoteCamForegroundService : Service() {
         return START_STICKY
     }
 
+    /**
+     * Android 15+ (targetSdk 35) `dataSync` foreground service timeout callback.
+     * Gracefully releases locks, removes the foreground notification, and calls [stopSelf]
+     * so the system does not raise `RemoteServiceException` when the 6-hour quota expires.
+     * In System ReCam mode, this is treated as a passive system stop and never kills the
+     * detached `uid=0` `recam feed` daemon so ongoing camera streams stay uninterrupted.
+     */
+    override fun onTimeout(startId: Int, fgsType: Int) {
+        val modeDesc = if (activeEngine == VirtualCamEngine.SYSTEM_RECAM) {
+            "系统级 ReCam 模式：优雅释放锁并退出 App 前台服务，保留独立 uid=0 recam 守护进程以确保推流不断"
+        } else {
+            "LSPosed 模式：优雅释放锁并停止本地接收与中继服务"
+        }
+        Log.w(
+            TAG,
+            "Android 15+ dataSync 前台服务触发系统超时 onTimeout(startId=$startId, fgsType=$fgsType)：$modeDesc",
+        )
+        explicitStopRequested.set(false)
+        stopServers(stopRecamDaemon = false)
+        releasePowerAndWifiLocks()
+        try {
+            stopForeground(STOP_FOREGROUND_REMOVE)
+        } catch (t: Throwable) {
+            Log.w(TAG, "onTimeout 停止前台通知异常: ${t.message}")
+        }
+        stopSelf(startId)
+    }
+
     private fun startServers(forceRestartRecam: Boolean) {
         val cfg = ServiceStateBus.loadConfig(this)
         currentPort = cfg.listenPort
@@ -153,8 +197,13 @@ class RemoteCamForegroundService : Service() {
         lastObservedRotation = cfg.rotationOverrideDegrees
         lastObservedMirror = cfg.mirrorHorizontal
         serviceRunning.set(true)
+        lastNotificationSignature = null
 
-        startForegroundWithNotification(buildNotification(buildCurrentSnapshot()))
+        val initialSnap = buildCurrentSnapshot()
+        val (initialNotif, initialSig) = buildNotificationWithSignature(initialSnap)
+        lastNotificationSignature = initialSig
+        startForegroundWithNotification(initialNotif)
+        updatePowerAndWifiLocks(initialSnap)
 
         if (activeEngine == VirtualCamEngine.SYSTEM_RECAM) {
             // Ensure no in-app sockets hold the port or trigger LSPosed hooks while ReCam owns the camera.
@@ -207,7 +256,12 @@ class RemoteCamForegroundService : Service() {
                     recamBridge = null,
                     shouldDecodeH264Locally = { true },
                     onIdleTimeout = {},
-                    onStatusChanged = { refreshStatusAndNotification() },
+                    onStatusChanged = {
+                        refreshStatusAndNotification()
+                        if (!ServiceStateBus.uiForeground && serviceRunning.get()) {
+                            scheduleFollowUpTick()
+                        }
+                    },
                 )
                 server.start()
                 remoteCamServer = server
@@ -216,45 +270,121 @@ class RemoteCamForegroundService : Service() {
             }
         }
 
-        scheduler?.shutdownNow()
-        scheduler = Executors.newSingleThreadScheduledExecutor { r ->
-            Thread(r, "RemoteCam-StatusTick").apply { isDaemon = true }
-        }.also { exec ->
-            exec.scheduleWithFixedDelay(
-                {
-                    if (activeEngine == VirtualCamEngine.SYSTEM_RECAM) {
-                        engineExecutor.execute {
-                            val live = RecamEngineManager.queryStatus()
-                            val prev = recamStatusRef.get()
-                            recamStatusRef.set(
-                                live.copy(
-                                    errorMessage = if (live.active && live.feederRunning) null else prev.errorMessage,
-                                )
-                            )
-                            refreshStatusAndNotification()
-                        }
-                    } else {
-                        refreshStatusAndNotification()
-                    }
-                },
-                500L,
-                1000L,
-                TimeUnit.MILLISECONDS,
+        synchronized(schedulerLock) {
+            pendingTickFuture?.cancel(false)
+            pendingTickFuture = null
+            scheduler?.shutdownNow()
+            scheduler = Executors.newSingleThreadScheduledExecutor { r ->
+                Thread(r, "RemoteCam-StatusTick").apply { isDaemon = true }
+            }
+        }
+        statusTickInFlight.set(false)
+        immediateRefreshRequested.set(false)
+        rescheduleStatusTick(delayMs = 500L)
+        refreshStatusAndNotification()
+    }
+
+    private fun onUiForegroundChanged(foreground: Boolean) {
+        if (!serviceRunning.get()) return
+        if (foreground) {
+            Log.d(TAG, "UI 回到前台：立即触发状态刷新并切回 ${ServicePowerPolicy.FOREGROUND_POLL_INTERVAL_MS}ms 轮询")
+            rescheduleStatusTick(delayMs = 0L)
+        } else {
+            val nextDelay = ServicePowerPolicy.statusPollIntervalMs(
+                uiForeground = false,
+                snapshot = buildCurrentSnapshot(),
+            )
+            Log.d(TAG, "UI 退入后台：状态轮询降频至 ${nextDelay}ms")
+            rescheduleStatusTick(delayMs = nextDelay)
+        }
+    }
+
+    private fun scheduleFollowUpTick() {
+        if (!serviceRunning.get()) return
+        val delayMs = if (immediateRefreshRequested.getAndSet(false)) {
+            0L
+        } else {
+            ServicePowerPolicy.statusPollIntervalMs(
+                uiForeground = ServiceStateBus.uiForeground,
+                snapshot = buildCurrentSnapshot(),
             )
         }
-        refreshStatusAndNotification()
+        rescheduleStatusTick(delayMs = delayMs)
+    }
+
+    private fun rescheduleStatusTick(delayMs: Long) {
+        if (!serviceRunning.get()) return
+        synchronized(schedulerLock) {
+            val exec = scheduler ?: return
+            if (exec.isShutdown) return
+            pendingTickFuture?.cancel(false)
+            pendingTickFuture = try {
+                exec.schedule(
+                    { executeStatusTick() },
+                    delayMs.coerceAtLeast(0L),
+                    TimeUnit.MILLISECONDS,
+                )
+            } catch (_: Throwable) {
+                null
+            }
+        }
+    }
+
+    private fun executeStatusTick() {
+        if (!serviceRunning.get()) return
+        if (activeEngine == VirtualCamEngine.SYSTEM_RECAM) {
+            if (!statusTickInFlight.compareAndSet(false, true)) {
+                if (ServiceStateBus.uiForeground) {
+                    immediateRefreshRequested.set(true)
+                }
+                return
+            }
+            try {
+                engineExecutor.execute {
+                    try {
+                        if (!serviceRunning.get()) return@execute
+                        val live = RecamEngineManager.queryStatus()
+                        val prev = recamStatusRef.get()
+                        recamStatusRef.set(
+                            live.copy(
+                                errorMessage = if (live.active && live.feederRunning) null else prev.errorMessage,
+                            )
+                        )
+                        refreshStatusAndNotification()
+                    } catch (t: Throwable) {
+                        Log.w(TAG, "ReCam status tick failed: ${t.message}")
+                    } finally {
+                        statusTickInFlight.set(false)
+                        scheduleFollowUpTick()
+                    }
+                }
+            } catch (_: Throwable) {
+                statusTickInFlight.set(false)
+            }
+        } else {
+            refreshStatusAndNotification()
+            scheduleFollowUpTick()
+        }
     }
 
     private fun stopServers(stopRecamDaemon: Boolean) {
         serviceRunning.set(false)
-        scheduler?.shutdownNow()
-        scheduler = null
+        synchronized(schedulerLock) {
+            pendingTickFuture?.cancel(false)
+            pendingTickFuture = null
+            scheduler?.shutdownNow()
+            scheduler = null
+        }
+        statusTickInFlight.set(false)
+        immediateRefreshRequested.set(false)
 
         remoteCamServer?.stop()
         remoteCamServer = null
 
         loopbackRelayServer?.stop()
         loopbackRelayServer = null
+
+        releasePowerAndWifiLocks()
 
         if (stopRecamDaemon && activeEngine == VirtualCamEngine.SYSTEM_RECAM) {
             try {
@@ -267,6 +397,7 @@ class RemoteCamForegroundService : Service() {
             }
         }
 
+        lastNotificationSignature = null
         ServiceStateBus.publishPreview(null)
         ServiceStateBus.publishStatus(buildCurrentSnapshot())
     }
@@ -325,12 +456,13 @@ class RemoteCamForegroundService : Service() {
 
     override fun onDestroy() {
         ServiceStateBus.frameStore.removeListener(frameListener)
+        ServiceStateBus.removeUiForegroundListener(uiForegroundListener)
         // If killed by OEM background killer (e.g. ColorOS Athena/Hans), keep the detached uid=0
         // ReCam daemon alive so active camera/WeChat streams never break. Only stop it on explicit ACTION_STOP.
         stopServers(stopRecamDaemon = explicitStopRequested.get())
         previewExecutor.shutdownNow()
         engineExecutor.shutdownNow()
-        releaseWakeLock()
+        releasePowerAndWifiLocks()
         super.onDestroy()
     }
 
@@ -360,13 +492,18 @@ class RemoteCamForegroundService : Service() {
 
     private fun refreshStatusAndNotification() {
         val snap = buildCurrentSnapshot()
+        updatePowerAndWifiLocks(snap)
         ServiceStateBus.publishStatus(snap)
         if (!snap.streamActive) {
             ServiceStateBus.publishPreview(null)
         }
         if (snap.serviceRunning) {
-            val nm = getSystemService(NotificationManager::class.java)
-            nm?.notify(NOTIFICATION_ID, buildNotification(snap))
+            val (notification, signature) = buildNotificationWithSignature(snap)
+            if (signature != lastNotificationSignature) {
+                lastNotificationSignature = signature
+                val nm = getSystemService(NotificationManager::class.java)
+                nm?.notify(NOTIFICATION_ID, notification)
+            }
         }
     }
 
@@ -436,7 +573,7 @@ class RemoteCamForegroundService : Service() {
         }
     }
 
-    private fun buildNotification(snap: StreamStatusSnapshot): Notification {
+    private fun buildNotificationWithSignature(snap: StreamStatusSnapshot): Pair<Notification, String> {
         val openIntent = PendingIntent.getActivity(
             this,
             0,
@@ -513,7 +650,7 @@ class RemoteCamForegroundService : Service() {
             else -> getString(R.string.notif_text_waiting, lensShort)
         }
 
-        return NotificationCompat.Builder(this, CHANNEL_ID)
+        val notification = NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_videocam)
             .setContentTitle(title)
             .setContentText(text)
@@ -522,6 +659,7 @@ class RemoteCamForegroundService : Service() {
             .setContentIntent(openIntent)
             .addAction(0, getString(R.string.notif_action_stop), stopIntent)
             .build()
+        return notification to "$title\u0000$text"
     }
 
     private fun createNotificationChannel() {
@@ -537,22 +675,93 @@ class RemoteCamForegroundService : Service() {
         }
     }
 
-    private fun acquireWakeLock() {
+    private fun updatePowerAndWifiLocks(snap: StreamStatusSnapshot) {
+        val wantWake = ServicePowerPolicy.shouldHoldWakeLock(snap)
+        val wantWifi = ServicePowerPolicy.shouldHoldWifiLock(snap)
+        synchronized(lockSync) {
+            if (wantWake) {
+                ensureWakeLockHeldLocked()
+            } else {
+                releaseWakeLockLocked(reason = "idle_or_stopped")
+            }
+            if (wantWifi) {
+                ensureWifiLockHeldLocked()
+            } else {
+                releaseWifiLockLocked(reason = "idle_or_non_lsposed")
+            }
+        }
+    }
+
+    private fun ensureWakeLockHeldLocked() {
         try {
-            val pm = getSystemService(PowerManager::class.java)
-            wakeLock = pm?.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "ScrcpyCam::ReceiverLock")?.apply {
-                setReferenceCounted(false)
-                acquire()
+            val now = SystemClock.uptimeMillis()
+            val held = wakeLock?.isHeld == true
+            if (!ServicePowerPolicy.shouldAcquireOrRenewWakeLock(held, wakeLockAcquiredAtUptimeMs, now)) {
+                return
+            }
+            val lock = wakeLock ?: getSystemService(PowerManager::class.java)
+                ?.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "ScrcpyCam::ReceiverLock")
+                ?.apply { setReferenceCounted(false) }
+                ?.also { wakeLock = it }
+                ?: return
+            lock.acquire(ServicePowerPolicy.WAKE_LOCK_LEASE_MS)
+            wakeLockAcquiredAtUptimeMs = now
+            Log.i(
+                TAG,
+                "${if (held) "续期" else "按需获取"} WakeLock (ScrcpyCam::ReceiverLock, lease=${ServicePowerPolicy.WAKE_LOCK_LEASE_MS}ms)",
+            )
+        } catch (t: Throwable) {
+            Log.w(TAG, "获取 WakeLock 异常: ${t.message}")
+        }
+    }
+
+    private fun releaseWakeLockLocked(reason: String) {
+        try {
+            if (wakeLock?.isHeld == true) {
+                wakeLock?.release()
+                Log.i(TAG, "释放 WakeLock (ScrcpyCam::ReceiverLock, reason=$reason)")
+            }
+        } catch (_: Throwable) {
+        }
+        wakeLockAcquiredAtUptimeMs = 0L
+    }
+
+    private fun ensureWifiLockHeldLocked() {
+        try {
+            if (wifiLock?.isHeld == true) return
+            val wm = applicationContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager ?: return
+            val mode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                WifiManager.WIFI_MODE_FULL_LOW_LATENCY
+            } else {
+                @Suppress("DEPRECATION")
+                WifiManager.WIFI_MODE_FULL_HIGH_PERF
+            }
+            val lock = wifiLock ?: wm.createWifiLock(mode, "ScrcpyCam::WifiLowLatencyLock")
+                .apply { setReferenceCounted(false) }
+                .also { wifiLock = it }
+            lock.acquire()
+            Log.i(TAG, "按需获取 WifiLock (ScrcpyCam::WifiLowLatencyLock, mode=$mode)")
+        } catch (t: Throwable) {
+            Log.w(TAG, "获取 WifiLock 异常: ${t.message}")
+        }
+    }
+
+    private fun releaseWifiLockLocked(reason: String) {
+        try {
+            if (wifiLock?.isHeld == true) {
+                wifiLock?.release()
+                Log.i(TAG, "释放 WifiLock (ScrcpyCam::WifiLowLatencyLock, reason=$reason)")
             }
         } catch (_: Throwable) {
         }
     }
 
-    private fun releaseWakeLock() {
-        try {
-            if (wakeLock?.isHeld == true) wakeLock?.release()
-        } catch (_: Throwable) {
+    private fun releasePowerAndWifiLocks() {
+        synchronized(lockSync) {
+            releaseWakeLockLocked(reason = "service_stop_or_destroy")
+            releaseWifiLockLocked(reason = "service_stop_or_destroy")
+            wakeLock = null
+            wifiLock = null
         }
-        wakeLock = null
     }
 }

@@ -648,7 +648,21 @@ static Outcome attach_and_feed()
         }
 
         if (g_noTestPattern) {
-            // Silent idle mode: wait on all listening & pending probe sockets without burning CPU.
+            // Event-driven idle wait: sleep up to 750ms on all listening & pending probe sockets
+            // so idle wakeups drop from 50/s to ~1.3/s while new TCP connections still wake
+            // poll() with 0ms added latency and cameraserver health checks remain ~1s responsive.
+            int idlePollMs = 750;
+            if (!g_pendingProbes.empty()) {
+                idlePollMs = 50;
+            } else if (hasLivePublished && disconnectedNs != 0) {
+                const uint64_t tNow = now_ns();
+                if (tNow >= disconnectedNs + kReconnectGraceNs) {
+                    idlePollMs = 10;
+                } else {
+                    const uint64_t remMs = (disconnectedNs + kReconnectGraceNs - tNow) / 1000000ull;
+                    idlePollMs = static_cast<int>(std::max<uint64_t>(10ull, std::min<uint64_t>(50ull, remMs)));
+                }
+            }
             std::vector<pollfd> pfds;
             pfds.reserve(2 + g_pendingProbes.size());
             if (g_scamListenFd >= 0) pfds.push_back({g_scamListenFd, POLLIN, 0});
@@ -656,8 +670,8 @@ static Outcome attach_and_feed()
             for (const auto& p : g_pendingProbes) {
                 pfds.push_back({p.fd, POLLIN, 0});
             }
-            if (!pfds.empty()) poll(pfds.data(), pfds.size(), 20);
-            else               usleep(20000);
+            if (!pfds.empty()) poll(pfds.data(), pfds.size(), idlePollMs);
+            else               usleep(static_cast<useconds_t>(idlePollMs) * 1000u);
             continue;
         }
 
@@ -691,8 +705,13 @@ int recam::cli::feed(int argc, char** argv)
 {
     if (getuid() != 0) { KITTY_LOGE("Must run as root."); return 1; }
 
-    signal(SIGINT, on_signal);
-    signal(SIGTERM, on_signal);
+    // Install SIGINT/SIGTERM without SA_RESTART so long-timeout idle poll() interrupts immediately.
+    struct sigaction sa {};
+    sa.sa_handler = on_signal;
+    sigemptyset(&sa.sa_mask);
+    sa.sa_flags = 0;
+    sigaction(SIGINT, &sa, nullptr);
+    sigaction(SIGTERM, &sa, nullptr);
     signal(SIGHUP, SIG_IGN);
     signal(SIGPIPE, SIG_IGN);
 

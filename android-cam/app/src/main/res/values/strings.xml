@@ -21,6 +21,7 @@
     <string name="status_service_waiting">正在监听端口 %1$d · 等待 iPhone 连接（空闲直通物理相机）</string>
     <string name="status_service_streaming">正在接收推流（来自 %1$s）</string>
     <string name="status_service_bypassed">已连接 %1$s · 虚拟相机总开关已关闭（直通物理相机）</string>
+    <string name="recam_swipe_lifecycle_hint">提示：在系统级 ReCam 模式下，从最近任务划掉应用卡片不会中断后台推流；如需彻底关闭底层服务并释放相机 Hook，请点击「停止接收服务」。</string>
 
     <string name="btn_start_service">启动接收服务</string>
     <string name="btn_stop_service">停止接收服务</string>
@@ -94,5 +95,5 @@
     <string name="notif_permission_allow">去授权</string>
     <string name="notif_permission_later">暂不开启</string>
 
-    <string name="usage_guide">1. 推荐使用「系统级 ReCam（Root）」模式：无需在 LSPosed 中勾选任何目标应用，点击「启动接收服务」并授予 Root 权限即可全局生效。\n2. 可按需选择接管范围（全部镜头 / 仅前置摄像头 / 仅后置摄像头），支持在预览过程中实时热切换。\n3. 复制上方本机 IP:端口，在 iPhone 端 Scrcpy Remote（推荐 H.265 全 I 帧 / 低延迟 H.264 全 I 帧 / 高清 H.264 / 无压缩 RAW NV12 模式）开始推流即可替换相机画面。\n4. 停止推流超过 3 秒、关闭「启用虚拟相机接管」开关或停止服务后，系统相机立即恢复为真实物理镜头，绝不显示彩条。</string>
+    <string name="usage_guide">1. 推荐使用「系统级 ReCam（Root）」模式：无需在 LSPosed 中勾选任何目标应用，点击「启动接收服务」并授予 Root 权限即可全局生效。\n2. 可按需选择接管范围（全部镜头 / 仅前置摄像头 / 仅后置摄像头），支持在预览过程中实时热切换。\n3. 复制上方本机 IP:端口，在 iPhone 端 Scrcpy Remote（推荐 H.265 全 I 帧 / 低延迟 H.264 全 I 帧 / 高清 H.264 / 无压缩 RAW NV12 模式）开始推流即可替换相机画面。\n4. 停止推流超过 3 秒、关闭「启用虚拟相机接管」开关或停止服务后，系统相机立即恢复为真实物理镜头，绝不显示彩条。\n5. 在系统级 ReCam 模式下，从最近任务划掉应用卡片不会中断后台推流；如需彻底关闭底层服务并释放相机 Hook，请点击「停止接收服务」。</string>
 </resources>

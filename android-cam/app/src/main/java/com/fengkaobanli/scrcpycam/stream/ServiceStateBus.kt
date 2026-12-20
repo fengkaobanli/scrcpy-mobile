@@ -5,6 +5,7 @@ import android.graphics.Bitmap
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import java.util.concurrent.CopyOnWriteArrayList
 
 /**
  * Persists user settings via SharedPreferences and shares live receiver state & preview bitmap
@@ -27,8 +28,36 @@ object ServiceStateBus {
     private val _previewBitmap = MutableStateFlow<Bitmap?>(null)
     val previewBitmap: StateFlow<Bitmap?> = _previewBitmap.asStateFlow()
 
+    private val uiForegroundListeners = CopyOnWriteArrayList<(Boolean) -> Unit>()
+
     @Volatile
     var previewVisible: Boolean = false
+
+    @Volatile
+    var uiForeground: Boolean = false
+        private set
+
+    fun setUiForeground(foreground: Boolean) {
+        previewVisible = foreground
+        val changed = (uiForeground != foreground)
+        uiForeground = foreground
+        if (changed) {
+            for (listener in uiForegroundListeners) {
+                try {
+                    listener(foreground)
+                } catch (_: Throwable) {
+                }
+            }
+        }
+    }
+
+    fun addUiForegroundListener(listener: (Boolean) -> Unit) {
+        uiForegroundListeners.add(listener)
+    }
+
+    fun removeUiForegroundListener(listener: (Boolean) -> Unit) {
+        uiForegroundListeners.remove(listener)
+    }
 
     fun loadConfig(context: Context): VirtualCamConfig {
         val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
