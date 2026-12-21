@@ -3,10 +3,23 @@
     <string name="app_name">Scrcpy 远程相机</string>
     <string name="xposed_description">接收 iPhone 端 Scrcpy Remote 推送的实时相机视频流，支持系统级 ReCam（Root 免 App 注入）与 LSPosed 两种虚拟相机引擎，空闲时自动透明直通本机物理相机。</string>
 
+    <!-- Top bar & Hero Status -->
+    <string name="toolbar_subtitle_format">%1$s · 端口 %2$d</string>
+    <string name="hero_pill_stopped">已停止</string>
+    <string name="hero_pill_listening">监听中</string>
+    <string name="hero_pill_streaming">推流中</string>
+    <string name="hero_pill_connected_bypass">已连接 · 直通</string>
+    <string name="hero_pill_attention">需关注</string>
+    <string name="hero_port_badge">TCP %1$d</string>
+    <string name="hero_subtitle_stopped">点击下方按钮启动接收服务，随时准备接收远程相机推流与震动同步</string>
+    <string name="hero_subtitle_listening">正在监听端口 %1$d，等待 iPhone 连接；空闲时自动保持本机物理相机直通</string>
+    <string name="hero_subtitle_streaming">正在接收来自 %1$s 的实时视频流</string>
+    <string name="hero_subtitle_bypassed">已连接 %1$s，当前虚拟相机接管已关闭，正在直通本机物理相机</string>
+
+    <!-- Engine Banner -->
     <string name="status_module_active">LSPosed 模块已激活</string>
     <string name="status_module_inactive">LSPosed 模块未激活（请在 LSPosed 管理器中启用本模块并勾选目标应用）</string>
-
-    <string name="status_recam_running">系统级 ReCam 运行中 · Root 正常 · 已注入（%1$d 个钩子）· Feeder 正常 · 镜头：%2$s</string>
+    <string name="status_recam_running">系统级 ReCam 运行中 · 已注入 %1$d 个钩子 · Feeder 正常 · 镜头：%2$s</string>
     <string name="status_recam_ready_stopped">系统级 ReCam 已就绪 · Root 正常 · 等待启动服务</string>
     <string name="status_recam_starting">正在启动系统级 ReCam（Root 注入与 Feeder 初始化）…</string>
     <string name="status_recam_no_root">未检测到 Root 权限（系统级 ReCam 需要 Root，可授权或切换为 LSPosed 模式）</string>
@@ -17,50 +30,79 @@
     <string name="state_yes">正常</string>
     <string name="state_no">未就绪</string>
 
+    <!-- Service Status (shared with notifications & hero) -->
     <string name="status_service_stopped">接收服务未启动</string>
-    <string name="status_service_waiting">正在监听端口 %1$d · 等待 iPhone 连接（空闲直通物理相机）</string>
-    <string name="status_service_streaming">正在接收推流（来自 %1$s）</string>
-    <string name="status_service_bypassed">已连接 %1$s · 虚拟相机总开关已关闭（直通物理相机）</string>
-    <string name="recam_swipe_lifecycle_hint">提示：在系统级 ReCam 模式下，从最近任务划掉应用卡片不会中断后台推流；如需彻底关闭底层服务并释放相机 Hook，请点击「停止接收服务」。</string>
+    <string name="status_service_waiting">正在监听端口 %1$d · 等待 iPhone 连接</string>
+    <string name="status_service_streaming">正在接收推流（%1$s）</string>
+    <string name="status_service_bypassed">已连接 %1$s（物理相机直通）</string>
+    <string name="recam_swipe_lifecycle_hint">系统级 ReCam 模式下，从最近任务划掉应用卡片不会中断后台推流；如需彻底关闭底层服务并释放相机 Hook，请点击「停止接收服务」。</string>
 
+    <!-- Action Buttons -->
     <string name="btn_start_service">启动接收服务</string>
     <string name="btn_stop_service">停止接收服务</string>
     <string name="btn_copy">复制</string>
     <string name="btn_apply_port">应用</string>
     <string name="btn_refresh_ips">刷新</string>
+    <string name="btn_copy_diagnostics">复制诊断信息</string>
+    <string name="cd_refresh_status">刷新网络地址与引擎状态</string>
+    <string name="cd_toggle_details">展开或收起使用说明与诊断详情</string>
 
-    <string name="section_connection">本机接收地址（在 iPhone 端填写以下地址）</string>
-    <string name="section_preview">实时预览</string>
-    <string name="section_settings">虚拟相机设置</string>
+    <!-- Card Section Titles -->
+    <string name="section_local_device">本机设备</string>
+    <string name="section_connection">监听地址（在 iPhone 端填写）</string>
+    <string name="section_connected_devices">已连接设备</string>
+    <string name="section_preview">实时画面预览</string>
+    <string name="section_settings">相机与震动控制</string>
+    <string name="section_power_diag">保活省电与诊断</string>
     <string name="section_usage">使用说明</string>
+    <string name="section_diagnostics">运行诊断详情</string>
 
+    <!-- Local Device Card -->
+    <string name="local_device_vendor_model_format">%1$s · %2$s</string>
+    <string name="local_device_model_code_format">型号代号 %1$s</string>
+    <string name="local_device_vendor_chip_format">厂商：%1$s</string>
+    <string name="local_device_api_format">API %1$d</string>
+
+    <!-- Connected Devices Card -->
+    <string name="connected_count_format">%1$d 台在线</string>
+    <string name="connected_count_empty">暂无连接</string>
+    <string name="empty_devices_running_title">正在等待远程设备连接</string>
+    <string name="empty_devices_running_desc">在 iPhone 端 Scrcpy Remote 输入上方本机监听地址即可开始推流，无连接时自动直通本机物理相机</string>
+    <string name="empty_devices_stopped_title">服务未启动，暂无连接设备</string>
+    <string name="empty_devices_stopped_desc">先点击顶部「启动接收服务」，即可在端口 %1$d 等待 iPhone 端接入</string>
+
+    <!-- Preview Card -->
     <string name="preview_placeholder">暂无 iPhone 视频流\n请先启动接收服务，并在 iPhone 端 Scrcpy Remote 开始推流</string>
     <string name="preview_placeholder_recam_streaming">系统级 ReCam 正在底层低延迟硬解直通推流\n可直接打开系统相机、微信扫一扫等应用查看虚拟画面</string>
     <string name="preview_placeholder_recam_raw_streaming">系统级 ReCam 正在 RAW NV12 零解码无损直通推流\n可直接打开系统相机、微信扫一扫等应用查看虚拟画面</string>
 
+    <!-- Controls Card -->
     <string name="label_engine_mode">虚拟相机引擎</string>
-    <string name="engine_recam">系统级 ReCam（Root · 推荐）</string>
+    <string name="engine_recam">系统级 ReCam</string>
     <string name="engine_lsposed">LSPosed 模块</string>
     <string name="engine_short_recam">系统级 ReCam</string>
     <string name="engine_short_lsposed">LSPosed</string>
-    <string name="desc_engine_recam">直接作用于系统 cameraserver，零 App 注入、无需配置 LSPosed 作用域，全局生效且抗风控能力更强。</string>
+    <string name="desc_engine_recam">Root 直作用于系统 cameraserver，零 App 注入、免配作用域，全局生效且抗风控能力更强。</string>
     <string name="desc_engine_lsposed">兼容原有 LSPosed 方案，仅对 LSPosed 作用域内勾选的目标应用生效。</string>
 
-    <string name="label_lens_filter">接管镜头范围（支持实时热切换）</string>
+    <string name="label_lens_filter">接管镜头范围（实时热切换）</string>
     <string name="lens_all">全部镜头</string>
-    <string name="lens_front">仅前置摄像头</string>
-    <string name="lens_back">仅后置摄像头</string>
+    <string name="lens_front">仅前置</string>
+    <string name="lens_back">仅后置</string>
     <string name="desc_lens_filter">按相机真实朝向过滤，未选中的镜头自动保持原机物理画面，无需重启相机服务。</string>
 
     <string name="label_virtual_cam_enabled">启用虚拟相机接管</string>
-    <string name="desc_virtual_cam_enabled">关闭后立即强制透明放行，所有应用马上恢复使用本机物理相机</string>
+    <string name="desc_virtual_cam_enabled">关闭后立即透明放行，所有应用马上恢复本机物理相机</string>
     <string name="label_haptic_sync_enabled">同步震动到 iPhone</string>
-    <string name="desc_haptic_sync_enabled">将本机打字、轻触与通知震动实时同步到已连接的 iPhone，支持运行中热切换，无连接时零额外耗电</string>
+    <string name="desc_haptic_sync_enabled">将本机打字、轻触与通知震动实时转发到 iPhone（EVT_HAPTIC），无连接时零额外耗电</string>
+    <string name="haptic_state_on">已开启</string>
+    <string name="haptic_state_off">已关闭</string>
     <string name="haptic_sync_enabled_toast">已开启「同步震动到 iPhone」（实时生效）</string>
     <string name="haptic_sync_disabled_toast">已关闭「同步震动到 iPhone」（实时生效）</string>
     <string name="label_listen_port">TCP 监听端口</string>
-    <string name="label_rotation_override">画面额外旋转（支持实时热生效）</string>
-    <string name="label_mirror_horizontal">水平镜像翻转（实时热生效，微信/前摄可一键切换）</string>
+    <string name="label_rotation_override">画面额外旋转（实时热生效）</string>
+    <string name="label_mirror_horizontal">水平镜像翻转</string>
+    <string name="desc_mirror_horizontal">实时热生效，微信视频与前置自拍场景可随时一键翻转</string>
 
     <string name="rot_auto">自动</string>
     <string name="rot_0">0°</string>
@@ -68,6 +110,23 @@
     <string name="rot_180">180°</string>
     <string name="rot_270">270°</string>
 
+    <!-- Power, Permissions & Diagnostics Card -->
+    <string name="power_policy_summary">Android 15+ 保活与省电：已适配 dataSync 超时优雅释放；仅活跃推流时按需持有 WakeLock，退入后台自动降频轮询以降低待机耗电。</string>
+    <string name="status_perm_notif_granted">通知权限：已开启</string>
+    <string name="status_perm_notif_missing">通知权限：未开启（点此授权）</string>
+    <string name="status_battery_unrestricted">电池优化：不受限制</string>
+    <string name="status_battery_optimized">电池优化：系统受控（点此设置）</string>
+    <string name="status_engine_pill_root_ok">Root 权限：可用</string>
+    <string name="status_engine_pill_root_missing">Root 权限：未授权</string>
+    <string name="status_engine_pill_lsposed_ok">LSPosed：已激活</string>
+    <string name="status_engine_pill_lsposed_missing">LSPosed：未激活</string>
+    <string name="expand_guide_and_diag">查看使用说明与运行诊断</string>
+    <string name="collapse_guide_and_diag">收起使用说明与运行诊断</string>
+    <string name="battery_settings_unavailable_toast">未找到系统电池优化设置页面，请在系统设置中手动关闭本应用省电限制</string>
+    <string name="diagnostics_copied_toast">已复制运行诊断信息</string>
+    <string name="clipboard_label_diagnostics">Scrcpy 远程相机诊断信息</string>
+
+    <!-- Toasts & Misc -->
     <string name="copied_toast">已复制 %1$s</string>
     <string name="invalid_port_toast">端口号必须在 1024 到 65535 之间</string>
     <string name="port_applied_toast">监听端口已设置为 %1$d</string>
@@ -83,6 +142,7 @@
     <string name="stream_metrics_format">%1$s · %2$dx%3$d · %4$.1f FPS</string>
     <string name="stream_metrics_with_bitrate_format">%1$s · %2$dx%3$d · %4$.1f FPS · %5$s</string>
 
+    <!-- Foreground Service Notification -->
     <string name="notif_channel_name">远程相机接收服务</string>
     <string name="notif_channel_desc">保持后台 TCP 视频流接收与虚拟相机引擎稳定运行</string>
     <string name="notif_action_stop">停止</string>
@@ -99,5 +159,5 @@
     <string name="notif_permission_allow">去授权</string>
     <string name="notif_permission_later">暂不开启</string>
 
-    <string name="usage_guide">1. 推荐使用「系统级 ReCam（Root）」模式：无需在 LSPosed 中勾选任何目标应用，点击「启动接收服务」并授予 Root 权限即可全局生效。\n2. 可按需选择接管范围（全部镜头 / 仅前置摄像头 / 仅后置摄像头），支持在预览过程中实时热切换。\n3. 复制上方本机 IP:端口，在 iPhone 端 Scrcpy Remote（推荐 H.265 全 I 帧 / 低延迟 H.264 全 I 帧 / 高清 H.264 / 无压缩 RAW NV12 模式）开始推流即可替换相机画面。\n4. 停止推流超过 3 秒、关闭「启用虚拟相机接管」开关或停止服务后，系统相机立即恢复为真实物理镜头，绝不显示彩条。\n5. 在系统级 ReCam 模式下，从最近任务划掉应用卡片不会中断后台推流；如需彻底关闭底层服务并释放相机 Hook，请点击「停止接收服务」。</string>
+    <string name="usage_guide">1. 推荐使用「系统级 ReCam（Root）」模式：无需在 LSPosed 中勾选任何目标应用，点击「启动接收服务」并授予 Root 权限即可全局生效。\n2. 可按需选择接管范围（全部镜头 / 仅前置 / 仅后置），支持在预览过程中实时热切换。\n3. 复制上方本机 IP:端口，在 iPhone 端 Scrcpy Remote（推荐 H.265 全 I 帧 / 低延迟 H.264 全 I 帧 / 高清 H.264 / 无压缩 RAW NV12 模式）开始推流即可替换相机画面。\n4. 停止推流超过 3 秒、关闭「启用虚拟相机接管」开关或停止服务后，系统相机立即恢复为真实物理镜头，绝不显示彩条。\n5. 在系统级 ReCam 模式下，从最近任务划掉应用卡片不会中断后台推流；如需彻底关闭底层服务并释放相机 Hook，请点击「停止接收服务」。</string>
 </resources>
