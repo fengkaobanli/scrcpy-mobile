@@ -1,0 +1,75 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Material 3 Dark Color Scheme -->
+    <color name="md_theme_primary">#ADC7FF</color>
+    <color name="md_theme_onPrimary">#002E6E</color>
+    <color name="md_theme_primaryContainer">#0944A2</color>
+    <color name="md_theme_onPrimaryContainer">#D9E5FF</color>
+
+    <color name="md_theme_secondary">#84D4DC</color>
+    <color name="md_theme_onSecondary">#00363C</color>
+    <color name="md_theme_secondaryContainer">#004F56</color>
+    <color name="md_theme_onSecondaryContainer">#C5EEF2</color>
+
+    <color name="md_theme_tertiary">#C8BFFF</color>
+    <color name="md_theme_onTertiary">#2E1E87</color>
+    <color name="md_theme_tertiaryContainer">#44369E</color>
+    <color name="md_theme_onTertiaryContainer">#E5DFFF</color>
+
+    <color name="md_theme_error">#FFB4AB</color>
+    <color name="md_theme_onError">#690005</color>
+    <color name="md_theme_errorContainer">#93000A</color>
+    <color name="md_theme_onErrorContainer">#FFDAD6</color>
+
+    <color name="md_theme_background">#101318</color>
+    <color name="md_theme_onBackground">#E2E6EF</color>
+    <color name="md_theme_surface">#101318</color>
+    <color name="md_theme_onSurface">#E2E6EF</color>
+    <color name="md_theme_surfaceVariant">#434752</color>
+    <color name="md_theme_onSurfaceVariant">#C3C7D4</color>
+
+    <color name="md_theme_surfaceContainerLowest">#0B0E13</color>
+    <color name="md_theme_surfaceContainerLow">#181C22</color>
+    <color name="md_theme_surfaceContainer">#1E222A</color>
+    <color name="md_theme_surfaceContainerHigh">#282D36</color>
+    <color name="md_theme_surfaceContainerHighest">#333843</color>
+
+    <color name="md_theme_outline">#8D919E</color>
+    <color name="md_theme_outlineVariant">#3A3F4B</color>
+
+    <!-- Semantic Status Colors (Dark) -->
+    <color name="status_active">#8CE0A2</color>
+    <color name="status_active_bg">#163620</color>
+    <color name="status_inactive">#FFB4AB</color>
+    <color name="status_inactive_bg">#471B1A</color>
+    <color name="status_waiting">#FFCB85</color>
+    <color name="status_waiting_bg">#402B0E</color>
+    <color name="status_neutral">#C3C7D4</color>
+    <color name="status_neutral_bg">#282D36</color>
+
+    <!-- Brand Badge Accents (Dark) -->
+    <color name="brand_oppo_bg">#173A22</color>
+    <color name="brand_oppo_fg">#8CE0A2</color>
+    <color name="brand_oneplus_bg">#4D1A21</color>
+    <color name="brand_oneplus_fg">#FFB3BC</color>
+    <color name="brand_xiaomi_bg">#4A2810</color>
+    <color name="brand_xiaomi_fg">#FFC093</color>
+    <color name="brand_vivo_bg">#1A2F59</color>
+    <color name="brand_vivo_fg">#B0CBFF</color>
+    <color name="brand_samsung_bg">#1B2A63</color>
+    <color name="brand_samsung_fg">#BAC8FF</color>
+    <color name="brand_google_bg">#183263</color>
+    <color name="brand_google_fg">#ADC7FF</color>
+    <color name="brand_huawei_bg">#4B1C1C</color>
+    <color name="brand_huawei_fg">#FFB4B4</color>
+    <color name="brand_honor_bg">#133745</color>
+    <color name="brand_honor_fg">#93DCF4</color>
+    <color name="brand_realme_bg">#473A0E</color>
+    <color name="brand_realme_fg">#F9DD7E</color>
+    <color name="brand_default_bg">#0944A2</color>
+    <color name="brand_default_fg">#D9E5FF</color>
+
+    <!-- Preview Surface -->
+    <color name="preview_stage_bg">#0A0D11</color>
+    <color name="preview_overlay_bg">#CC0A0D11</color>
+</resources>

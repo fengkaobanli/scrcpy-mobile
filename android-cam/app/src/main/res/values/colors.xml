@@ -1,0 +1,75 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Material 3 Light Color Scheme (Tonal Blue / Cyan Seed) -->
+    <color name="md_theme_primary">#1B5FD1</color>
+    <color name="md_theme_onPrimary">#FFFFFF</color>
+    <color name="md_theme_primaryContainer">#D9E5FF</color>
+    <color name="md_theme_onPrimaryContainer">#001B47</color>
+
+    <color name="md_theme_secondary">#0E6B74</color>
+    <color name="md_theme_onSecondary">#FFFFFF</color>
+    <color name="md_theme_secondaryContainer">#C5EEF2</color>
+    <color name="md_theme_onSecondaryContainer">#002023</color>
+
+    <color name="md_theme_tertiary">#5B4EB8</color>
+    <color name="md_theme_onTertiary">#FFFFFF</color>
+    <color name="md_theme_tertiaryContainer">#E5DFFF</color>
+    <color name="md_theme_onTertiaryContainer">#18065C</color>
+
+    <color name="md_theme_error">#BA1A1A</color>
+    <color name="md_theme_onError">#FFFFFF</color>
+    <color name="md_theme_errorContainer">#FFDAD6</color>
+    <color name="md_theme_onErrorContainer">#410002</color>
+
+    <color name="md_theme_background">#F6F8FC</color>
+    <color name="md_theme_onBackground">#181C22</color>
+    <color name="md_theme_surface">#F6F8FC</color>
+    <color name="md_theme_onSurface">#181C22</color>
+    <color name="md_theme_surfaceVariant">#DFE3EC</color>
+    <color name="md_theme_onSurfaceVariant">#434752</color>
+
+    <color name="md_theme_surfaceContainerLowest">#FFFFFF</color>
+    <color name="md_theme_surfaceContainerLow">#FFFFFF</color>
+    <color name="md_theme_surfaceContainer">#EFF2F8</color>
+    <color name="md_theme_surfaceContainerHigh">#E8ECF4</color>
+    <color name="md_theme_surfaceContainerHighest">#E0E5EE</color>
+
+    <color name="md_theme_outline">#737783</color>
+    <color name="md_theme_outlineVariant">#C7CCD8</color>
+
+    <!-- Semantic Status Colors (Light) -->
+    <color name="status_active">#146C2E</color>
+    <color name="status_active_bg">#D4F3DC</color>
+    <color name="status_inactive">#B3261E</color>
+    <color name="status_inactive_bg">#FDE4E1</color>
+    <color name="status_waiting">#9A5200</color>
+    <color name="status_waiting_bg">#FDEBD0</color>
+    <color name="status_neutral">#434752</color>
+    <color name="status_neutral_bg">#E6EAF2</color>
+
+    <!-- Brand Badge Accents (Light) -->
+    <color name="brand_oppo_bg">#D4F3DC</color>
+    <color name="brand_oppo_fg">#0E5A28</color>
+    <color name="brand_oneplus_bg">#FFE0E3</color>
+    <color name="brand_oneplus_fg">#A61224</color>
+    <color name="brand_xiaomi_bg">#FFE6D4</color>
+    <color name="brand_xiaomi_fg">#9A4000</color>
+    <color name="brand_vivo_bg">#D9E7FF</color>
+    <color name="brand_vivo_fg">#1749A8</color>
+    <color name="brand_samsung_bg">#DCE4FF</color>
+    <color name="brand_samsung_fg">#1428A0</color>
+    <color name="brand_google_bg">#E1ECFF</color>
+    <color name="brand_google_fg">#1B5FD1</color>
+    <color name="brand_huawei_bg">#FFE0E0</color>
+    <color name="brand_huawei_fg">#9E1B1B</color>
+    <color name="brand_honor_bg">#D8EFF7</color>
+    <color name="brand_honor_fg">#005770</color>
+    <color name="brand_realme_bg">#FFF2C7</color>
+    <color name="brand_realme_fg">#785900</color>
+    <color name="brand_default_bg">#D9E5FF</color>
+    <color name="brand_default_fg">#001B47</color>
+
+    <!-- Preview Surface -->
+    <color name="preview_stage_bg">#111419</color>
+    <color name="preview_overlay_bg">#B30E1116</color>
+</resources>
