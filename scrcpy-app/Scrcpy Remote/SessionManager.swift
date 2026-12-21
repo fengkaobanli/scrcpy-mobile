@@ -109,6 +109,78 @@ struct VNCSessionOptions: Codable, Identifiable {
 enum ADBVideoCodec: String, Codable, CaseIterable {
     case h264 = "h264"
     case h265 = "h265"
+
+    var displayName: String {
+        switch self {
+        case .h264:
+            return "H.264（延迟最短 · 通用稳定）"
+        case .h265:
+            return "H.265 / HEVC（同码率画质更高 · 均衡推荐）"
+        }
+    }
+}
+
+/// Annotates and ranks Android MediaCodec video encoders with human-readable Chinese
+/// quality / latency / hardware-vs-software labels.
+struct ADBVideoEncoderAnnotation: Equatable {
+    let label: String
+    let isSoftware: Bool
+    let sortRank: Int
+
+    static let defaultOptionLabel = "默认编码器（自动优先系统硬件编码）"
+
+    static func describe(encoderName: String, mediaType: String = "") -> ADBVideoEncoderAnnotation {
+        let trimmed = encoderName.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.isEmpty {
+            return ADBVideoEncoderAnnotation(label: defaultOptionLabel, isSoftware: false, sortRank: 0)
+        }
+
+        let lower = trimmed.lowercased()
+        let mediaLower = mediaType.lowercased()
+
+        // Software encoders (always ranked last)
+        if lower.hasPrefix("c2.android.") || lower.hasPrefix("c2.google.") || lower.hasPrefix("omx.google.") {
+            return ADBVideoEncoderAnnotation(
+                label: "软件编码 · 延迟高/耗电（不推荐）",
+                isSoftware: true,
+                sortRank: 300
+            )
+        }
+
+        // Hardware constant-quality HEVC / CQ encoders
+        if lower.contains(".hevc.encoder.cq") || lower.hasSuffix(".cq") {
+            return ADBVideoEncoderAnnotation(
+                label: "硬件编码 · 画质最高（恒定质量，码率波动较大）",
+                isSoftware: false,
+                sortRank: 120
+            )
+        }
+
+        // Hardware HEVC encoders (non-CQ)
+        if lower.contains("hevc") || lower.contains("h265") || mediaLower.contains("hevc") {
+            return ADBVideoEncoderAnnotation(
+                label: "硬件编码 · 画质与延迟均衡",
+                isSoftware: false,
+                sortRank: 100
+            )
+        }
+
+        // Hardware AVC / H.264 encoders
+        if lower.contains("avc") || lower.contains("h264") || mediaLower.contains("avc") {
+            return ADBVideoEncoderAnnotation(
+                label: "硬件编码 · 延迟最短",
+                isSoftware: false,
+                sortRank: 90
+            )
+        }
+
+        // Other hardware video encoders (VP8/VP9/AV1, etc.)
+        return ADBVideoEncoderAnnotation(
+            label: "硬件编码 · 其他视频格式",
+            isSoftware: false,
+            sortRank: 150
+        )
+    }
 }
 
 // Audio Codec Enum for ADB Session
@@ -117,6 +189,58 @@ enum ADBAudioCodec: String, Codable, CaseIterable {
     case aac = "aac"
     case flac = "flac"
     case raw = "raw"
+
+    var supportsBitRate: Bool {
+        switch self {
+        case .opus, .aac:
+            return true
+        case .flac, .raw:
+            return false
+        }
+    }
+}
+
+// Audio Bit Rate Enum for ADB Session (--audio-bit-rate, applies to opus / aac)
+enum ADBAudioBitRate: String, Codable, CaseIterable, Identifiable {
+    case k128 = "128K"
+    case k192 = "192K"
+    case k256 = "256K"
+    case k320 = "320K"
+
+    var id: String { rawValue }
+
+    var displayName: String {
+        switch self {
+        case .k128:
+            return NSLocalizedString("128K (Default)", comment: "Audio bit rate option")
+        case .k192:
+            return "192K"
+        case .k256:
+            return "256K"
+        case .k320:
+            return "320K"
+        }
+    }
+}
+
+// Audio Buffer Enum for ADB Session (--audio-buffer, in milliseconds)
+enum ADBAudioBuffer: String, Codable, CaseIterable, Identifiable {
+    case ms50 = "50"
+    case ms100 = "100"
+    case ms150 = "150"
+
+    var id: String { rawValue }
+
+    var displayName: String {
+        switch self {
+        case .ms50:
+            return NSLocalizedString("50ms (Low Latency)", comment: "Audio buffer option")
+        case .ms100:
+            return NSLocalizedString("100ms (Balanced)", comment: "Audio buffer option")
+        case .ms150:
+            return NSLocalizedString("150ms (Smooth)", comment: "Audio buffer option")
+        }
+    }
 }
 
 // ADB Session Model can be saved to AppStorage
@@ -128,6 +252,8 @@ struct ADBSessionOptions: Codable, Identifiable {
     var videoEncoder: String = ""
     var audioCodec: ADBAudioCodec = .opus
     var audioEncoder: String = ""
+    var audioBitRate: String = ADBAudioBitRate.k128.rawValue
+    var audioBuffer: String = ADBAudioBuffer.ms150.rawValue
     var maxFPS: String = "60"
     var enableAudio: Bool = false
     var enableClipboardSync: Bool = true
@@ -181,6 +307,8 @@ struct ADBSessionOptions: Codable, Identifiable {
         self.videoEncoder = try container.decodeIfPresent(String.self, forKey: .videoEncoder) ?? ""
         self.audioCodec = try container.decodeIfPresent(ADBAudioCodec.self, forKey: .audioCodec) ?? .opus
         self.audioEncoder = try container.decodeIfPresent(String.self, forKey: .audioEncoder) ?? ""
+        self.audioBitRate = try container.decodeIfPresent(String.self, forKey: .audioBitRate) ?? ADBAudioBitRate.k128.rawValue
+        self.audioBuffer = try container.decodeIfPresent(String.self, forKey: .audioBuffer) ?? ADBAudioBuffer.ms150.rawValue
         self.maxFPS = try container.decodeIfPresent(String.self, forKey: .maxFPS) ?? "60"
         self.enableAudio = try container.decodeIfPresent(Bool.self, forKey: .enableAudio) ?? false
         self.videoCodec = try container.decodeIfPresent(ADBVideoCodec.self, forKey: .videoCodec) ?? .h264
@@ -253,12 +381,84 @@ enum SessionDeviceType: String, Codable, CaseIterable {
     @objc var port: String
     @objc var sessionName: String = ""
     @objc var useTailscale: Bool = false
+    /// Automatically discovered device metadata (manufacturer, model, market name, device name).
+    var deviceIdentity: DeviceIdentity? = nil
+    /// Timestamp of the most recent successful connection.
+    var lastConnectedAt: Date? = nil
+    /// Explicit flag recording whether the user manually customized `sessionName`.
+    /// `nil` for legacy sessions decoded before this field existed.
+    var hasCustomSessionName: Bool? = nil
+    /// Origin tag for automatically discovered or QR-paired sessions
+    /// (e.g. `"mdns_tls"`, `"mdns_legacy"`, `"lan_5555"`, `"qr_paired"`). `nil` for manually added sessions.
+    var discoverySource: String? = nil
+    /// Bonjour/mDNS service name associated with an auto-discovered wireless ADB session,
+    /// used to smoothly track dynamic port changes without duplicating cards.
+    var discoveryServiceName: String? = nil
+
+    /// True if this session was added via mDNS auto-discovery, LAN 5555 scan, or QR pairing.
+    var isAutoDiscovered: Bool {
+        guard let source = discoverySource, !source.isEmpty else { return false }
+        return true
+    }
+
+    /// True if this session tracks an Android 11+ wireless debugging random-port endpoint.
+    var isWirelessDebuggingAutoSession: Bool {
+        discoverySource == "mdns_tls" || discoverySource == "qr_paired"
+    }
     
     var hostReal: String {
         get {
             // Strip vnc:// and adb://
             return host.replacingOccurrences(of: "vnc://", with: "").replacingOccurrences(of: "adb://", with: "")
         }
+    }
+
+    /// Effective device identity combining persisted probe data with conservative offline hostname inference.
+    var effectiveIdentity: DeviceIdentity? {
+        if let identity = deviceIdentity, !identity.isEmpty {
+            return identity
+        }
+        return DeviceIdentityResolver.inferFromHost(host, deviceType: deviceType)
+    }
+
+    /// True if the user explicitly set a custom session title that should never be overwritten.
+    var isCustomNamed: Bool {
+        let trimmed = sessionName.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return false }
+        if let explicit = hasCustomSessionName {
+            return explicit
+        }
+        let defaultHostPort = "\(hostReal):\(port)"
+        if trimmed == defaultHostPort || trimmed == hostReal || trimmed == host {
+            return false
+        }
+        return true
+    }
+
+    /// Primary display title for UI:
+    /// 1. User's custom session name (always respected)
+    /// 2. Auto-discovered device name / market model name
+    /// 3. Fallback `host:port`
+    var displayTitle: String {
+        let trimmed = sessionName.trimmingCharacters(in: .whitespacesAndNewlines)
+        if isCustomNamed {
+            return trimmed
+        }
+        if let autoTitle = effectiveIdentity?.preferredAutoTitle, !autoTitle.isEmpty {
+            return autoTitle
+        }
+        if !trimmed.isEmpty {
+            return trimmed
+        }
+        return "\(hostReal):\(port)"
+    }
+
+    /// Brand visual profile (accent color, icon, localized brand display name).
+    var brandProfile: DeviceBrandProfile {
+        DeviceIdentityResolver.brandProfile(
+            for: effectiveIdentity?.resolvedManufacturer,
+            deviceType: deviceType
+        )
     }
 
     // Objective-C compatible accessor for hostReal
@@ -346,6 +546,11 @@ enum SessionDeviceType: String, Codable, CaseIterable {
         self.deviceId = try container.decodeIfPresent(UUID.self, forKey: .deviceId) ?? self.id
         self.sessionName = try container.decodeIfPresent(String.self, forKey: .sessionName) ?? ""
         self.useTailscale = try container.decodeIfPresent(Bool.self, forKey: .useTailscale) ?? false
+        self.deviceIdentity = try container.decodeIfPresent(DeviceIdentity.self, forKey: .deviceIdentity)
+        self.lastConnectedAt = try container.decodeIfPresent(Date.self, forKey: .lastConnectedAt)
+        self.hasCustomSessionName = try container.decodeIfPresent(Bool.self, forKey: .hasCustomSessionName)
+        self.discoverySource = try container.decodeIfPresent(String.self, forKey: .discoverySource)
+        self.discoveryServiceName = try container.decodeIfPresent(String.self, forKey: .discoveryServiceName)
         
         // Decode nested objects with error handling
         do {
@@ -479,6 +684,49 @@ class SessionManager {
     func clearSessions() {
         // Clear all saved sessions
         keychain.delete(sessionKey)
+    }
+
+    /// Merges newly discovered device metadata into an existing saved session without overwriting
+    /// user-customized session names, persists to Keychain, and notifies UI views to refresh.
+    @discardableResult
+    func updateDeviceIdentity(for sessionId: UUID, identity: DeviceIdentity) -> ScrcpySessionModel? {
+        guard !identity.isEmpty else { return nil }
+        var sessions = loadSessions()
+        guard let index = sessions.firstIndex(where: { $0.id == sessionId }) else {
+            return nil
+        }
+
+        let session = sessions[index]
+        if let existing = session.deviceIdentity {
+            session.deviceIdentity = existing.merged(with: identity)
+        } else {
+            session.deviceIdentity = identity
+        }
+
+        sessions[index] = session
+        if let data = try? JSONEncoder().encode(sessions) {
+            keychain.set(data, forKey: sessionKey)
+        }
+
+        DispatchQueue.main.async {
+            NotificationCenter.default.post(name: Notification.Name("ScrcpySessionStoreChanged"), object: nil)
+        }
+        return session
+    }
+
+    /// Records the most recent successful connection timestamp for a saved session.
+    func recordConnectionTimestamp(for sessionId: UUID, date: Date = Date()) {
+        var sessions = loadSessions()
+        guard let index = sessions.firstIndex(where: { $0.id == sessionId }) else {
+            return
+        }
+        sessions[index].lastConnectedAt = date
+        if let data = try? JSONEncoder().encode(sessions) {
+            keychain.set(data, forKey: sessionKey)
+        }
+        DispatchQueue.main.async {
+            NotificationCenter.default.post(name: Notification.Name("ScrcpySessionStoreChanged"), object: nil)
+        }
     }
     
     // MARK: - Migration Logic

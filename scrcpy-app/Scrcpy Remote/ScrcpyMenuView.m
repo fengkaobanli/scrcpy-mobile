@@ -107,6 +107,16 @@ static const CGFloat kDynamicIslandWidth = 100.0f;
                                                  selector:@selector(orientationDidChange:)
                                                      name:UIDeviceOrientationDidChangeNotification
                                                    object:nil];
+
+        [[NSNotificationCenter defaultCenter] addObserver:self
+                                                 selector:@selector(handleRemoteCameraStateChanged:)
+                                                     name:kNotificationRemoteCameraStateChanged
+                                                   object:nil];
+
+        [[NSNotificationCenter defaultCenter] addObserver:self
+                                                 selector:@selector(handleNavBarStyleChanged:)
+                                                     name:kNotificationNavBarStyleChanged
+                                                   object:nil];
     }
     return self;
 }
@@ -294,21 +304,16 @@ static const CGFloat kDynamicIslandWidth = 100.0f;
     self.capsuleView = [[UIView alloc] initWithFrame:CGRectMake(0, 0, kCapsuleWidth, kCapsuleHeight)];
     self.capsuleView.clipsToBounds = YES;
 
-    // Capsule background view
+    // Capsule background view (Liquid Glass on iOS 26+, dark frosted material fallback on earlier iOS)
     self.capsuleBackgroundView = [[UIView alloc] initWithFrame:self.capsuleView.bounds];
     self.capsuleBackgroundView.layer.cornerRadius = kCapsuleCornerRadius;
+    self.capsuleBackgroundView.layer.cornerCurve = kCACornerCurveContinuous;
     self.capsuleBackgroundView.clipsToBounds = YES;
 
-    // Gradient layer for capsule background
-    CAGradientLayer *gradientLayer = [CAGradientLayer layer];
-    gradientLayer.frame = self.capsuleBackgroundView.bounds;
-    gradientLayer.colors = @[
-        (id)[UIColor colorWithRed:0.2 green:0.2 blue:0.2 alpha:0.85].CGColor,
-        (id)[UIColor colorWithRed:0.1 green:0.1 blue:0.1 alpha:0.9].CGColor
-    ];
-    gradientLayer.startPoint = CGPointMake(0, 0);
-    gradientLayer.endPoint = CGPointMake(1, 1);
-    [self.capsuleBackgroundView.layer insertSublayer:gradientLayer atIndex:0];
+    UIVisualEffectView *capsuleEffectView = [self createAdaptiveGlassBackgroundViewWithFrame:self.capsuleBackgroundView.bounds
+                                                                               cornerRadius:kCapsuleCornerRadius
+                                                                                interactive:YES];
+    [self.capsuleBackgroundView addSubview:capsuleEffectView];
 
     // Add handle icon to the capsule
     self.capsuleHandleIcon = [[UIImageView alloc] initWithFrame:CGRectMake(kCapsuleHandleIconX, kCapsuleHandleIconY, kCapsuleHandleIconWidth, kCapsuleHandleIconHeight)];
@@ -331,43 +336,47 @@ static const CGFloat kDynamicIslandWidth = 100.0f;
 
     self.menuView = [[UIView alloc] initWithFrame:CGRectMake(0, 0, initialMenuWidth, kMenuHeight)];
     self.menuView.layer.cornerRadius = kMenuCornerRadius;
+    self.menuView.layer.cornerCurve = kCACornerCurveContinuous;
     self.menuView.clipsToBounds = YES;
     self.menuView.alpha = 0;
     self.menuView.hidden = YES;
 
-    // Gradient layer for menu
-    CAGradientLayer *menuGradientLayer = [CAGradientLayer layer];
-    menuGradientLayer.frame = CGRectMake(0, 0, initialMenuWidth, kMenuHeight);
-    menuGradientLayer.colors = @[
-        (id)[UIColor colorWithRed:0.2 green:0.2 blue:0.2 alpha:0.85].CGColor,
-        (id)[UIColor colorWithRed:0.1 green:0.1 blue:0.1 alpha:0.9].CGColor
-    ];
-    menuGradientLayer.startPoint = CGPointMake(0, 0);
-    menuGradientLayer.endPoint = CGPointMake(1, 0);
-    [self.menuView.layer insertSublayer:menuGradientLayer atIndex:0];
+    UIVisualEffectView *menuEffectView = [self createAdaptiveGlassBackgroundViewWithFrame:self.menuView.bounds
+                                                                            cornerRadius:kMenuCornerRadius
+                                                                             interactive:YES];
+    [self.menuView insertSubview:menuEffectView atIndex:0];
     self.menuView.layer.masksToBounds = YES;
 
-    // Create buttons with temporary positions
+    // Create buttons with temporary positions and fixed logical identifiers
     CGRect tempButtonFrame = CGRectMake(0, 0, kButtonWidth, kButtonHeight);
 
     // Back button
-    self.backButton = [self createButtonWithIcon:kIconBackButton position:tempButtonFrame];
+    self.backButton = [self createButtonWithImage:[self.class navIconForButtonType:kButtonTypeBack style:[self currentNavBarIconStyle]]
+                                 actionIdentifier:kButtonTypeBack
+                                         position:tempButtonFrame];
+    self.backButton.accessibilityLabel = NSLocalizedString(@"Back", nil);
     [self.menuView addSubview:self.backButton];
 
     // Home button
-    self.homeButton = [self createButtonWithIcon:kIconHomeButton position:tempButtonFrame];
+    self.homeButton = [self createButtonWithImage:[self.class navIconForButtonType:kButtonTypeHome style:[self currentNavBarIconStyle]]
+                                 actionIdentifier:kButtonTypeHome
+                                         position:tempButtonFrame];
+    self.homeButton.accessibilityLabel = NSLocalizedString(@"Home", nil);
     [self.menuView addSubview:self.homeButton];
 
     // Switch button
-    self.switchButton = [self createButtonWithIcon:kIconSwitchButton position:tempButtonFrame];
+    self.switchButton = [self createButtonWithImage:[self.class navIconForButtonType:kButtonTypeSwitch style:[self currentNavBarIconStyle]]
+                                   actionIdentifier:kButtonTypeSwitch
+                                           position:tempButtonFrame];
+    self.switchButton.accessibilityLabel = NSLocalizedString(@"Recents", nil);
     [self.menuView addSubview:self.switchButton];
 
     // Keyboard button
-    self.keyboardButton = [self createButtonWithIcon:kIconKeyboardButton position:tempButtonFrame];
+    self.keyboardButton = [self createButtonWithIcon:kIconKeyboardButton actionIdentifier:kButtonTypeKeyboard position:tempButtonFrame];
     [self.menuView addSubview:self.keyboardButton];
 
     // Actions button
-    self.actionsButton = [self createButtonWithIcon:kIconActionsButton position:tempButtonFrame];
+    self.actionsButton = [self createButtonWithIcon:kIconActionsButton actionIdentifier:kButtonTypeActions position:tempButtonFrame];
 
     // Remove default button event handlers for Actions button
     [self.actionsButton removeTarget:self action:@selector(buttonTouchDown:) forControlEvents:UIControlEventTouchDown];
@@ -384,20 +393,58 @@ static const CGFloat kDynamicIslandWidth = 100.0f;
 
     [self.menuView addSubview:self.actionsButton];
 
+    // Remote Camera button (ADB only)
+    self.cameraButton = [self createButtonWithIcon:kIconCameraButton actionIdentifier:kButtonTypeCamera position:tempButtonFrame];
+    [self.menuView addSubview:self.cameraButton];
+    [self updateCameraButtonAppearance:[[RemoteCameraOverlayController shared] isActive]];
+
     // Clipboard Sync button (VNC only)
-    self.clipboardSyncButton = [self createButtonWithIcon:kIconClipboardSyncButton position:tempButtonFrame];
+    self.clipboardSyncButton = [self createButtonWithIcon:kIconClipboardSyncButton actionIdentifier:kButtonTypeClipboardSync position:tempButtonFrame];
     [self.menuView addSubview:self.clipboardSyncButton];
 
     // Disconnect button
-    self.disconnectButton = [self createButtonWithIcon:kIconDisconnectButton position:tempButtonFrame];
+    self.disconnectButton = [self createButtonWithIcon:kIconDisconnectButton actionIdentifier:kButtonTypeDisconnect position:tempButtonFrame];
     [self.menuView addSubview:self.disconnectButton];
 }
 
-- (UIButton *)createButtonWithIcon:(NSString *)iconName position:(CGRect)frame {
+- (UIVisualEffectView *)createAdaptiveGlassBackgroundViewWithFrame:(CGRect)frame
+                                                      cornerRadius:(CGFloat)cornerRadius
+                                                       interactive:(BOOL)interactive {
+    UIVisualEffect *effect = nil;
+    if (@available(iOS 26.0, *)) {
+        UIGlassEffect *glass = [UIGlassEffect effectWithStyle:UIGlassEffectStyleRegular];
+        glass.interactive = interactive;
+        glass.tintColor = [UIColor colorWithWhite:0.08 alpha:0.42];
+        effect = glass;
+    } else {
+        effect = [UIBlurEffect effectWithStyle:UIBlurEffectStyleSystemUltraThinMaterialDark];
+    }
+
+    UIVisualEffectView *effectView = [[UIVisualEffectView alloc] initWithEffect:effect];
+    effectView.frame = frame;
+    effectView.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+    effectView.userInteractionEnabled = NO;
+    effectView.layer.cornerRadius = cornerRadius;
+    effectView.layer.cornerCurve = kCACornerCurveContinuous;
+    effectView.clipsToBounds = YES;
+    if (@available(iOS 26.0, *)) {
+        // Liquid Glass renders its own specular edge rim
+    } else {
+        effectView.layer.borderWidth = 0.6;
+        effectView.layer.borderColor = [UIColor colorWithWhite:1.0 alpha:0.18].CGColor;
+    }
+    return effectView;
+}
+
+- (UIButton *)createButtonWithIcon:(NSString *)iconName actionIdentifier:(NSString *)actionIdentifier position:(CGRect)frame {
+    UIImage *icon = [UIImage systemImageNamed:iconName];
+    return [self createButtonWithImage:icon actionIdentifier:actionIdentifier position:frame];
+}
+
+- (UIButton *)createButtonWithImage:(nullable UIImage *)icon actionIdentifier:(NSString *)actionIdentifier position:(CGRect)frame {
     UIButton *button = [UIButton buttonWithType:UIButtonTypeSystem];
     button.frame = frame;
 
-    UIImage *icon = [UIImage systemImageNamed:iconName];
     [button setImage:icon forState:UIControlStateNormal];
     button.tintColor = [UIColor whiteColor];
     button.exclusiveTouch = YES;
@@ -407,9 +454,106 @@ static const CGFloat kDynamicIslandWidth = 100.0f;
     [button addTarget:self action:@selector(buttonTouchUpOutside:) forControlEvents:UIControlEventTouchUpOutside];
     [button addTarget:self action:@selector(buttonTouchCancel:) forControlEvents:UIControlEventTouchCancel];
 
-    button.accessibilityIdentifier = iconName;
+    // Logical action identifier is invariant across icon style and button order changes.
+    button.accessibilityIdentifier = actionIdentifier;
 
     return button;
+}
+
+#pragma mark - Navigation Bar Style & Order
+
++ (UIImage *)classicNavIconForButtonType:(NSString *)buttonType {
+    const CGSize canvasSize = CGSizeMake(22.0, 22.0);
+    UIGraphicsImageRendererFormat *format = [UIGraphicsImageRendererFormat defaultFormat];
+    format.opaque = NO;
+    UIGraphicsImageRenderer *renderer = [[UIGraphicsImageRenderer alloc] initWithSize:canvasSize format:format];
+
+    UIImage *rawImage = [renderer imageWithActions:^(UIGraphicsImageRendererContext * _Nonnull rendererContext) {
+        CGContextRef ctx = rendererContext.CGContext;
+        CGContextSetLineWidth(ctx, 2.0);
+        CGContextSetLineCap(ctx, kCGLineCapRound);
+        CGContextSetLineJoin(ctx, kCGLineJoinRound);
+        [[UIColor whiteColor] setStroke];
+
+        if ([buttonType isEqualToString:kButtonTypeBack]) {
+            UIBezierPath *triangle = [UIBezierPath bezierPath];
+            triangle.lineWidth = 2.0;
+            triangle.lineCapStyle = kCGLineCapRound;
+            triangle.lineJoinStyle = kCGLineJoinRound;
+            [triangle moveToPoint:CGPointMake(4.5, 11.0)];
+            [triangle addLineToPoint:CGPointMake(16.5, 4.2)];
+            [triangle addLineToPoint:CGPointMake(16.5, 17.8)];
+            [triangle closePath];
+            [triangle stroke];
+        } else if ([buttonType isEqualToString:kButtonTypeHome]) {
+            UIBezierPath *circle = [UIBezierPath bezierPathWithOvalInRect:CGRectMake(4.5, 4.5, 13.0, 13.0)];
+            circle.lineWidth = 2.0;
+            [circle stroke];
+        } else if ([buttonType isEqualToString:kButtonTypeSwitch]) {
+            UIBezierPath *square = [UIBezierPath bezierPathWithRoundedRect:CGRectMake(4.5, 4.5, 13.0, 13.0) cornerRadius:2.5];
+            square.lineWidth = 2.0;
+            square.lineJoinStyle = kCGLineJoinRound;
+            [square stroke];
+        }
+    }];
+
+    return [rawImage imageWithRenderingMode:UIImageRenderingModeAlwaysTemplate];
+}
+
++ (UIImage *)navIconForButtonType:(NSString *)buttonType style:(nullable NSString *)style {
+    if ([style isEqualToString:kNavBarIconStyleOriginal]) {
+        if ([buttonType isEqualToString:kButtonTypeBack]) {
+            return [UIImage systemImageNamed:kIconBackButton];
+        } else if ([buttonType isEqualToString:kButtonTypeHome]) {
+            return [UIImage systemImageNamed:kIconHomeButton];
+        } else if ([buttonType isEqualToString:kButtonTypeSwitch]) {
+            return [UIImage systemImageNamed:kIconSwitchButton];
+        }
+    }
+    return [self classicNavIconForButtonType:buttonType];
+}
+
++ (NSArray<NSString *> *)orderedNavButtonTypesForOrder:(nullable NSString *)order {
+    if ([order isEqualToString:kNavBarButtonOrderBackRight]) {
+        return @[kButtonTypeSwitch, kButtonTypeHome, kButtonTypeBack];
+    }
+    return @[kButtonTypeBack, kButtonTypeHome, kButtonTypeSwitch];
+}
+
+- (NSString *)currentNavBarIconStyle {
+    NSString *stored = [[NSUserDefaults standardUserDefaults] stringForKey:kUserDefaultsNavBarIconStyle];
+    if ([stored isEqualToString:kNavBarIconStyleOriginal]) {
+        return kNavBarIconStyleOriginal;
+    }
+    return kNavBarIconStyleClassic;
+}
+
+- (NSString *)currentNavBarButtonOrder {
+    NSString *stored = [[NSUserDefaults standardUserDefaults] stringForKey:kUserDefaultsNavBarButtonOrder];
+    if ([stored isEqualToString:kNavBarButtonOrderBackRight]) {
+        return kNavBarButtonOrderBackRight;
+    }
+    return kNavBarButtonOrderBackLeft;
+}
+
+- (void)handleNavBarStyleChanged:(NSNotification *)notification {
+    dispatch_async(dispatch_get_main_queue(), ^{
+        [self refreshNavBarAppearanceAndOrder];
+    });
+}
+
+- (void)refreshNavBarAppearanceAndOrder {
+    NSString *style = [self currentNavBarIconStyle];
+    [self.backButton setImage:[self.class navIconForButtonType:kButtonTypeBack style:style] forState:UIControlStateNormal];
+    [self.homeButton setImage:[self.class navIconForButtonType:kButtonTypeHome style:style] forState:UIControlStateNormal];
+    [self.switchButton setImage:[self.class navIconForButtonType:kButtonTypeSwitch style:style] forState:UIControlStateNormal];
+
+    // Ensure logical identifiers remain unchanged
+    self.backButton.accessibilityIdentifier = kButtonTypeBack;
+    self.homeButton.accessibilityIdentifier = kButtonTypeHome;
+    self.switchButton.accessibilityIdentifier = kButtonTypeSwitch;
+
+    [self updateButtonLayout];
 }
 
 #pragma mark - Setup Gestures
@@ -558,7 +702,7 @@ static const CGFloat kDynamicIslandWidth = 100.0f;
     CGFloat totalButtonsWidth = visibleButtonCount * kButtonWidth + (visibleButtonCount - 1) * kButtonSpacing;
     CGFloat menuWidth = totalButtonsWidth + kMenuHorizontalPadding * 2;
 
-    CGFloat maxMenuWidth = 400.0f;
+    CGFloat maxMenuWidth = 440.0f;
     CGFloat availableWidth = screenBounds.size.width - (kMenuHorizontalPadding * 2);
     menuWidth = MIN(MIN(maxMenuWidth, availableWidth), menuWidth);
 
@@ -700,6 +844,29 @@ static const CGFloat kDynamicIslandWidth = 100.0f;
     [self showActionsMenu];
 }
 
+- (void)cameraButtonTapped:(UIButton *)sender {
+    SDL_StopTextInput(SDL_GetKeyboardFocus());
+    [[RemoteCameraOverlayController shared] toggleOverlayIn:[self activeWindow]];
+    if (self.isExpanded) {
+        [self toggleMenuExpansion];
+    }
+}
+
+- (void)handleRemoteCameraStateChanged:(NSNotification *)notification {
+    BOOL active = [notification.userInfo[@"active"] boolValue];
+    dispatch_async(dispatch_get_main_queue(), ^{
+        [self updateCameraButtonAppearance:active];
+    });
+}
+
+- (void)updateCameraButtonAppearance:(BOOL)active {
+    if (!self.cameraButton) return;
+    NSString *iconName = active ? @"video.fill" : kIconCameraButton;
+    UIImage *icon = [UIImage systemImageNamed:iconName];
+    [self.cameraButton setImage:icon forState:UIControlStateNormal];
+    self.cameraButton.tintColor = active ? [UIColor systemGreenColor] : [UIColor whiteColor];
+}
+
 - (void)disconnectButtonTapped:(UIButton *)sender {
     SDL_StopTextInput(SDL_GetKeyboardFocus());
     if ([self.delegate respondsToSelector:@selector(didTapDisconnectButton)]) {
@@ -827,6 +994,7 @@ static const CGFloat kDynamicIslandWidth = 100.0f;
     if (!self.switchButton.hidden) count++;
     if (!self.keyboardButton.hidden) count++;
     if (!self.actionsButton.hidden) count++;
+    if (!self.cameraButton.hidden) count++;
     if (!self.clipboardSyncButton.hidden) count++;
     if (!self.disconnectButton.hidden) count++;
     return count;
@@ -851,6 +1019,7 @@ static const CGFloat kDynamicIslandWidth = 100.0f;
         self.switchButton.hidden = NO;
         self.keyboardButton.hidden = NO;
         self.actionsButton.hidden = NO;
+        self.cameraButton.hidden = NO;
         self.clipboardSyncButton.hidden = YES;
         self.disconnectButton.hidden = NO;
 
@@ -865,6 +1034,7 @@ static const CGFloat kDynamicIslandWidth = 100.0f;
         self.switchButton.hidden = YES;
         self.keyboardButton.hidden = NO;
         self.actionsButton.hidden = NO;
+        self.cameraButton.hidden = YES;
         self.clipboardSyncButton.hidden = NO;
         self.disconnectButton.hidden = NO;
 
@@ -884,14 +1054,27 @@ static const CGFloat kDynamicIslandWidth = 100.0f;
     [self updateButtonLayout];
 }
 
+- (NSArray<UIButton *> *)visibleMenuButtons {
+    return [self getVisibleButtons];
+}
+
 - (NSArray<UIButton *> *)getVisibleButtons {
     NSMutableArray *visibleButtons = [NSMutableArray array];
 
-    if (!self.backButton.hidden) [visibleButtons addObject:self.backButton];
-    if (!self.homeButton.hidden) [visibleButtons addObject:self.homeButton];
-    if (!self.switchButton.hidden) [visibleButtons addObject:self.switchButton];
+    NSArray<NSString *> *navOrder = [self.class orderedNavButtonTypesForOrder:[self currentNavBarButtonOrder]];
+    for (NSString *navType in navOrder) {
+        if ([navType isEqualToString:kButtonTypeBack] && !self.backButton.hidden) {
+            [visibleButtons addObject:self.backButton];
+        } else if ([navType isEqualToString:kButtonTypeHome] && !self.homeButton.hidden) {
+            [visibleButtons addObject:self.homeButton];
+        } else if ([navType isEqualToString:kButtonTypeSwitch] && !self.switchButton.hidden) {
+            [visibleButtons addObject:self.switchButton];
+        }
+    }
+
     if (!self.keyboardButton.hidden) [visibleButtons addObject:self.keyboardButton];
     if (!self.actionsButton.hidden) [visibleButtons addObject:self.actionsButton];
+    if (!self.cameraButton.hidden) [visibleButtons addObject:self.cameraButton];
     if (!self.clipboardSyncButton.hidden) [visibleButtons addObject:self.clipboardSyncButton];
     if (!self.disconnectButton.hidden) [visibleButtons addObject:self.disconnectButton];
 
@@ -922,8 +1105,16 @@ static const CGFloat kDynamicIslandWidth = 100.0f;
     CGFloat buttonHeight = kButtonHeight;
     CGFloat spacing = kButtonSpacing;
 
+    UIWindow *window = [self activeWindow];
+    CGFloat maxAvailableWidth = window ? (window.bounds.size.width - kMenuHorizontalPadding * 2) : 440.0f;
+    CGFloat maxMenuWidth = MIN(440.0f, maxAvailableWidth);
     CGFloat totalButtonsWidth = visibleButtons.count * buttonWidth + (visibleButtons.count - 1) * spacing;
     CGFloat idealMenuWidth = totalButtonsWidth + kMenuHorizontalPadding * 2;
+    if (idealMenuWidth > maxMenuWidth && visibleButtons.count > 0) {
+        idealMenuWidth = maxMenuWidth;
+        buttonWidth = floor((idealMenuWidth - kMenuHorizontalPadding * 2 - (visibleButtons.count - 1) * spacing) / visibleButtons.count);
+        totalButtonsWidth = visibleButtons.count * buttonWidth + (visibleButtons.count - 1) * spacing;
+    }
 
     CGRect currentFrame = self.menuView.frame;
     CGFloat menuHeight = currentFrame.size.height;
@@ -1073,19 +1264,21 @@ static const CGFloat kDynamicIslandWidth = 100.0f;
 }
 
 - (void)handleButtonAction:(NSString *)buttonType {
-    if ([buttonType isEqualToString:kIconActionsButton]) {
+    if ([buttonType isEqualToString:kButtonTypeActions] || [buttonType isEqualToString:kIconActionsButton]) {
         [self actionsButtonTapped:nil];
-    } else if ([buttonType isEqualToString:kIconBackButton]) {
+    } else if ([buttonType isEqualToString:kButtonTypeBack] || [buttonType isEqualToString:kIconBackButton]) {
         [self backButtonTapped:nil];
-    } else if ([buttonType isEqualToString:kIconHomeButton]) {
+    } else if ([buttonType isEqualToString:kButtonTypeHome] || [buttonType isEqualToString:kIconHomeButton]) {
         [self homeButtonTapped:nil];
-    } else if ([buttonType isEqualToString:kIconSwitchButton]) {
+    } else if ([buttonType isEqualToString:kButtonTypeSwitch] || [buttonType isEqualToString:kIconSwitchButton]) {
         [self switchButtonTapped:nil];
-    } else if ([buttonType isEqualToString:kIconKeyboardButton]) {
+    } else if ([buttonType isEqualToString:kButtonTypeKeyboard] || [buttonType isEqualToString:kIconKeyboardButton]) {
         [self keyboardButtonTapped:nil];
-    } else if ([buttonType isEqualToString:kIconClipboardSyncButton]) {
+    } else if ([buttonType isEqualToString:kButtonTypeClipboardSync] || [buttonType isEqualToString:kIconClipboardSyncButton]) {
         [[NSNotificationCenter defaultCenter] postNotificationName:kNotificationVNCSyncClipboardRequest object:nil];
-    } else if ([buttonType isEqualToString:kIconDisconnectButton]) {
+    } else if ([buttonType isEqualToString:kButtonTypeCamera] || [buttonType isEqualToString:kIconCameraButton]) {
+        [self cameraButtonTapped:nil];
+    } else if ([buttonType isEqualToString:kButtonTypeDisconnect] || [buttonType isEqualToString:kIconDisconnectButton]) {
         [self disconnectButtonTapped:nil];
     }
 }

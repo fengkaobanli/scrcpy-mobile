@@ -25,12 +25,20 @@ struct SessionCreateView: View {
     @State private var selectedQualityLevel: VNCQualityLevel = .standard
     @State private var selectedVideoCodec: ADBVideoCodec = .h264
     @State private var selectedAudioCodec: ADBAudioCodec = .opus
+    @State private var selectedAudioBitRate: ADBAudioBitRate = .k128
+    @State private var selectedAudioBuffer: ADBAudioBuffer = .ms150
     @State private var selectedVolumeScale: Double = 1.0
     // Local state for toggles that control show/hide to ensure UI refresh
     @State private var useTailscale: Bool = false
     @State private var enableVNCaudio: Bool = false
     @State private var enableADBaudio: Bool = false
     @State private var startNewDisplay: Bool = false
+    @State private var isProbingIdentity: Bool = false
+    @State private var recognizedIdentity: DeviceIdentity? = nil
+    @State private var identityProbeStatusMessage: String? = nil
+    @State private var identityProbeSucceeded: Bool = true
+    @State private var showingQRPairing: Bool = false
+    @ObservedObject private var discoveryService = ADBDiscoveryService.shared
     private let isEditMode: Bool
     
     // Check if ADB is auto-selected based on input (not forced by user)
@@ -73,28 +81,262 @@ struct SessionCreateView: View {
         _selectedQualityLevel = State(initialValue: sessionModel.vncOptions.qualityLevel)
         _selectedVideoCodec = State(initialValue: sessionModel.adbOptions.videoCodec)
         _selectedAudioCodec = State(initialValue: sessionModel.adbOptions.audioCodec)
+        _selectedAudioBitRate = State(initialValue: ADBAudioBitRate(rawValue: sessionModel.adbOptions.audioBitRate) ?? .k128)
+        _selectedAudioBuffer = State(initialValue: ADBAudioBuffer(rawValue: sessionModel.adbOptions.audioBuffer) ?? .ms150)
         _selectedVolumeScale = State(initialValue: sessionModel.adbOptions.volumeScale)
         // Initialize toggle states
         _useTailscale = State(initialValue: sessionModel.useTailscale)
         _enableVNCaudio = State(initialValue: sessionModel.vncOptions.enableAudio)
         _enableADBaudio = State(initialValue: sessionModel.adbOptions.enableAudio)
         _startNewDisplay = State(initialValue: sessionModel.adbOptions.startNewDisplay)
+        _recognizedIdentity = State(initialValue: sessionModel.effectiveIdentity)
         isEditMode = true
     }
+
+    private var currentBrandProfile: DeviceBrandProfile {
+        DeviceIdentityResolver.brandProfile(
+            for: recognizedIdentity?.resolvedManufacturer,
+            deviceType: effectiveDeviceType
+        )
+    }
+
+    private var canProbeIdentity: Bool {
+        !hostInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty &&
+        isValidPort(portInput)
+    }
     
-    var body: some View {
-        NavigationView {
-            Form {
-                Section(header: Text("Remote Device")) {
-                    TextField("Session Name (Optional)", text: $sessionModel.sessionName)
-                        .autocorrectionDisabled()
-                    TextField("Host or vnc://host or adb://host", text: $hostInput)
-                        .textContentType(.URL)
-                        .autocorrectionDisabled()
-                        .autocapitalization(.none)
-                    TextField("Port", text: $portInput)
-                        .keyboardType(.numberPad)
+    private var formContent: some View {
+        Form {
+            if !isEditMode {
+                Section(
+                    header: HStack {
+                        Text("Quick Add (Recommended)")
+                        Spacer()
+                        Button {
+                            ScrcpyHaptics.lightImpact()
+                            discoveryService.triggerManualFullScan()
+                        } label: {
+                            HStack(spacing: 4) {
+                                if discoveryService.isScanningLAN {
+                                    ProgressView()
+                                        .controlSize(.mini)
+                                } else {
+                                    Image(systemName: "arrow.clockwise")
+                                        .font(.caption.weight(.semibold))
+                                }
+                                Text("Scan")
+                                    .font(.caption.weight(.semibold))
+                            }
+                        }
+                        .disabled(discoveryService.isScanningLAN)
+                    },
+                    footer: Text("Show a pairing QR code for your Android device to scan, or tap a discovered device below to auto-fill IP and port.")
+                ) {
+                    Button {
+                        ScrcpyHaptics.lightImpact()
+                        showingQRPairing = true
+                    } label: {
+                        HStack(spacing: 12) {
+                            SettingsIconBadge(systemName: "qrcode.viewfinder", color: .accentColor)
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("QR Code Pairing")
+                                    .font(.subheadline.weight(.semibold))
+                                    .foregroundColor(.primary)
+                                Text("Pair Android 11+ wireless debugging without typing IP")
+                                    .font(.caption)
+                                    .foregroundColor(.secondary)
+                            }
+                            Spacer()
+                            Image(systemName: "chevron.right")
+                                .font(.caption.weight(.semibold))
+                                .foregroundColor(.secondary)
+                        }
+                    }
+
+                    if discoveryService.connectableServices.isEmpty {
+                        HStack(spacing: 8) {
+                            if discoveryService.isScanningLAN {
+                                ProgressView()
+                                    .controlSize(.small)
+                                Text("Scanning local Wi-Fi for ADB devices...")
+                                    .font(.caption)
+                                    .foregroundColor(.secondary)
+                            } else {
+                                Image(systemName: "antenna.radiowaves.left.and.right")
+                                    .font(.caption)
+                                    .foregroundColor(.secondary)
+                                Text("No nearby ADB devices found yet")
+                                    .font(.caption)
+                                    .foregroundColor(.secondary)
+                            }
+                        }
+                    } else {
+                        ForEach(discoveryService.connectableServices) { service in
+                            Button {
+                                applyDiscoveredService(service)
+                            } label: {
+                                HStack(spacing: 10) {
+                                    Image(systemName: "smartphone")
+                                        .font(.body)
+                                        .foregroundColor(.green)
+                                        .frame(width: 26)
+                                    VStack(alignment: .leading, spacing: 2) {
+                                        Text(service.displayTitle)
+                                            .font(.subheadline.weight(.medium))
+                                            .foregroundColor(.primary)
+                                            .lineLimit(1)
+                                        HStack(spacing: 6) {
+                                            Text(service.endpointDisplay)
+                                                .font(.caption.monospaced())
+                                                .foregroundColor(.secondary)
+                                            MetadataCapsuleTag(service.kind.localizedBadgeTitle, tint: .green)
+                                        }
+                                    }
+                                    Spacer()
+                                    Text("Fill")
+                                        .font(.caption.weight(.semibold))
+                                        .foregroundColor(.accentColor)
+                                }
+                            }
+                        }
+                    }
                 }
+            }
+
+            if let identity = recognizedIdentity, !identity.isEmpty {
+                Section(header: Text("Recognized Device")) {
+                    VStack(alignment: .leading, spacing: 10) {
+                        HStack(spacing: 12) {
+                            let profile = currentBrandProfile
+                            ManufacturerLogoBadgeView(
+                                brandProfile: profile,
+                                size: 44,
+                                cornerRadius: 12
+                            )
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(identity.resolvedDeviceName ?? identity.resolvedModelDisplay ?? profile.localizedDisplayName)
+                                    .font(.headline)
+                                    .foregroundColor(.primary)
+                                if isProbingIdentity {
+                                    HStack(spacing: 5) {
+                                        ProgressView()
+                                            .controlSize(.mini)
+                                        Text("Identifying device...")
+                                            .font(.caption)
+                                            .foregroundColor(.accentColor)
+                                    }
+                                } else if let summary = identity.summarySubtitle(excludingTitle: identity.resolvedDeviceName) {
+                                    Text(summary)
+                                        .font(.caption)
+                                        .foregroundColor(.secondary)
+                                }
+                            }
+                            Spacer()
+                            Button {
+                                ScrcpyHaptics.lightImpact()
+                                probeCurrentDeviceIdentity()
+                            } label: {
+                                if isProbingIdentity {
+                                    ProgressView()
+                                        .controlSize(.small)
+                                } else {
+                                    Image(systemName: "arrow.clockwise")
+                                        .font(.subheadline.weight(.semibold))
+                                }
+                            }
+                            .buttonStyle(.borderless)
+                            .disabled(isProbingIdentity || !canProbeIdentity)
+                            .accessibilityLabel(Text("Identify Device"))
+                        }
+
+                        Divider()
+
+                        if let mfr = identity.localizedManufacturerName {
+                            deviceMetadataRow(label: LocalizedStringKey("Manufacturer"), value: mfr)
+                        }
+                        if let market = identity.marketName {
+                            deviceMetadataRow(label: LocalizedStringKey("Device Model"), value: market)
+                        }
+                        if let modelCode = identity.model,
+                           modelCode.caseInsensitiveCompare(identity.marketName ?? "") != .orderedSame {
+                            deviceMetadataRow(label: LocalizedStringKey("Model Code"), value: modelCode)
+                        }
+                        if let devName = identity.resolvedDeviceName {
+                            deviceMetadataRow(label: LocalizedStringKey("Device Name"), value: devName)
+                        }
+                        if let osVer = identity.osVersion {
+                            deviceMetadataRow(label: LocalizedStringKey("Android Version"), value: "Android \(osVer)")
+                        }
+
+                        if let statusMessage = identityProbeStatusMessage {
+                            HStack(spacing: 6) {
+                                Image(systemName: identityProbeSucceeded ? "checkmark.circle.fill" : "exclamationmark.triangle.fill")
+                                    .font(.caption)
+                                    .foregroundColor(identityProbeSucceeded ? .green : .orange)
+                                Text(statusMessage)
+                                    .font(.caption)
+                                    .foregroundColor(identityProbeSucceeded ? .secondary : .orange)
+                                    .fixedSize(horizontal: false, vertical: true)
+                            }
+                            .padding(.top, 2)
+                        }
+                    }
+                    .padding(.vertical, 4)
+                }
+            }
+
+            Section(header: HStack {
+                Text("Remote Device")
+                Spacer()
+                MetadataCapsuleTag(
+                    effectiveDeviceType == .adb ? "ADB" : "VNC",
+                    systemImage: effectiveDeviceType == .adb ? "smartphone" : "desktopcomputer",
+                    tint: effectiveDeviceType == .adb ? .green : .blue
+                )
+            }) {
+                TextField("Session Name (Optional)", text: $sessionModel.sessionName)
+                    .autocorrectionDisabled()
+                TextField("Host or vnc://host or adb://host", text: $hostInput)
+                    .textContentType(.URL)
+                    .autocorrectionDisabled()
+                    .autocapitalization(.none)
+                TextField("Port", text: $portInput)
+                    .keyboardType(.numberPad)
+
+                Button {
+                    ScrcpyHaptics.lightImpact()
+                    probeCurrentDeviceIdentity()
+                } label: {
+                    HStack(spacing: 8) {
+                        if isProbingIdentity {
+                            ProgressView()
+                                .controlSize(.small)
+                            Text("Identifying device...")
+                                .foregroundColor(.secondary)
+                        } else {
+                            Image(systemName: "sparkles")
+                                .foregroundColor(.accentColor)
+                            Text("Identify Device")
+                                .foregroundColor(.accentColor)
+                        }
+                        Spacer()
+                    }
+                }
+                .disabled(isProbingIdentity || !canProbeIdentity)
+
+                if (recognizedIdentity == nil || recognizedIdentity?.isEmpty == true),
+                   let statusMessage = identityProbeStatusMessage {
+                    HStack(spacing: 6) {
+                        Image(systemName: identityProbeSucceeded ? "checkmark.circle.fill" : "exclamationmark.triangle.fill")
+                            .font(.caption)
+                            .foregroundColor(identityProbeSucceeded ? .green : .orange)
+                        Text(statusMessage)
+                            .font(.caption)
+                            .foregroundColor(identityProbeSucceeded ? .secondary : .orange)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+            }
                 
                 // Show force VNC mode option when ADB is auto-selected
                 if isADBAutoSelected {
@@ -186,7 +428,10 @@ struct SessionCreateView: View {
                                 .keyboardType(.numberPad)
 
                             Stepper(value: $sessionModel.vncOptions.audioBufferMs, in: 50...500, step: 50) {
-                                Text("Buffer: \(sessionModel.vncOptions.audioBufferMs) ms")
+                                Text(String(
+                                    format: NSLocalizedString("Buffer: %d ms", comment: "VNC audio buffer stepper"),
+                                    sessionModel.vncOptions.audioBufferMs
+                                ))
                             }
 
                             Text("Receives MP3 audio stream over TCP. Increase buffer if audio breaks.")
@@ -212,7 +457,7 @@ struct SessionCreateView: View {
                             }
                         Picker("Video Codec", selection: $selectedVideoCodec) {
                             ForEach(ADBVideoCodec.allCases, id: \.self) { codec in
-                                Text(codec.rawValue)
+                                Text(codec.displayName).tag(codec)
                             }
                         }
                         .onChange(of: selectedVideoCodec) { newValue in
@@ -236,8 +481,9 @@ struct SessionCreateView: View {
                                 HStack {
                                     Text("Video Encoder")
                                     Spacer()
-                                    Text(sessionModel.adbOptions.videoEncoder.isEmpty ? NSLocalizedString("Default", comment: "Default option label") : sessionModel.adbOptions.videoEncoder)
+                                    Text(sessionModel.adbOptions.videoEncoder.isEmpty ? "默认（自动硬件编码）" : sessionModel.adbOptions.videoEncoder)
                                         .foregroundColor(sessionModel.adbOptions.videoEncoder.isEmpty ? .secondary : .primary)
+                                        .lineLimit(1)
                                 }
                             }
                         }
@@ -250,11 +496,29 @@ struct SessionCreateView: View {
                         if enableADBaudio {
                             Picker("Audio Codec", selection: $selectedAudioCodec) {
                                 ForEach(ADBAudioCodec.allCases, id: \.self) { codec in
-                                    Text(codec.rawValue)
+                                    Text(codec.rawValue).tag(codec)
                                 }
                             }
                             .onChange(of: selectedAudioCodec) { newValue in
                                 sessionModel.adbOptions.audioCodec = newValue
+                            }
+                            if selectedAudioCodec.supportsBitRate {
+                                Picker("Audio Bit Rate", selection: $selectedAudioBitRate) {
+                                    ForEach(ADBAudioBitRate.allCases) { bitRate in
+                                        Text(bitRate.displayName).tag(bitRate)
+                                    }
+                                }
+                                .onChange(of: selectedAudioBitRate) { newValue in
+                                    sessionModel.adbOptions.audioBitRate = newValue.rawValue
+                                }
+                            }
+                            Picker("Audio Buffer", selection: $selectedAudioBuffer) {
+                                ForEach(ADBAudioBuffer.allCases) { buffer in
+                                    Text(buffer.displayName).tag(buffer)
+                                }
+                            }
+                            .onChange(of: selectedAudioBuffer) { newValue in
+                                sessionModel.adbOptions.audioBuffer = newValue.rawValue
                             }
                             if hostInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || portInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                                 HStack {
@@ -352,27 +616,19 @@ struct SessionCreateView: View {
                 
                 Section {
                     Button(action: {
-                        // Validate session before saving (using current input values)
-                        if validateSession() {
-                            // Sync inputs to model for saving
-                            syncInputsToSessionModel()
-                            // Apply force VNC mode to session if needed
-                            applyForceVNCMode()
-                            // Save session
-                            SessionManager.shared.saveSession(sessionModel)
-                            // Pop back
-                            dismiss()
-                        } else {
-                            showingValidationError = true
-                        }
+                        saveAndDismissIfValid()
                     }) {
                         Text("Save Session")
-                            .bold()
+                            .font(.headline)
                             .frame(maxWidth: .infinity, alignment: .center)
+                            .padding(.vertical, 4)
                     }
+                    .adaptiveProminentCapsuleButton()
+                    .listRowBackground(Color.clear)
+                    .listRowInsets(EdgeInsets(top: 6, leading: 0, bottom: 6, trailing: 0))
                 }
             }
-            .navigationBarTitle(isEditMode ? "Edit Session" : "Create Session", displayMode: .inline)
+            .navigationBarTitle(isEditMode ? LocalizedStringKey("Edit Session") : LocalizedStringKey("Create Session"), displayMode: .inline)
             .onAppear {
                 // Always initialize local inputs from session model when view appears.
                 // This ensures values are populated when reopening the editor.
@@ -384,6 +640,8 @@ struct SessionCreateView: View {
                 selectedQualityLevel = sessionModel.vncOptions.qualityLevel
                 selectedVideoCodec = sessionModel.adbOptions.videoCodec
                 selectedAudioCodec = sessionModel.adbOptions.audioCodec
+                selectedAudioBitRate = ADBAudioBitRate(rawValue: sessionModel.adbOptions.audioBitRate) ?? .k128
+                selectedAudioBuffer = ADBAudioBuffer(rawValue: sessionModel.adbOptions.audioBuffer) ?? .ms150
                 selectedVolumeScale = sessionModel.adbOptions.volumeScale
 
                 // Initialize toggle state variables
@@ -391,6 +649,7 @@ struct SessionCreateView: View {
                 enableVNCaudio = sessionModel.vncOptions.enableAudio
                 enableADBaudio = sessionModel.adbOptions.enableAudio
                 startNewDisplay = sessionModel.adbOptions.startNewDisplay
+                recognizedIdentity = sessionModel.effectiveIdentity
             }
             .onChange(of: hostInput) { newValue in
                 // If user types explicit scheme, ignore any previous force toggle
@@ -407,25 +666,33 @@ struct SessionCreateView: View {
                 }
                 ToolbarItem(placement: .navigationBarTrailing) {
                     Button("Save") {
-                        // Validate session before saving
-                        if validateSession() {
-                            // Sync inputs to model for saving
-                            syncInputsToSessionModel()
-                            // Apply force VNC mode to session if needed
-                            applyForceVNCMode()
-                            
-                            // Save session
-                            SessionManager.shared.saveSession(sessionModel)
-                            
-                            // Pop back
-                            dismiss()
-                        } else {
-                            showingValidationError = true
-                        }
+                        saveAndDismissIfValid()
                     }
                     .font(.headline)
                 }
             }
+    }
+
+    var body: some View {
+        Group {
+            if #available(iOS 16.0, *) {
+                NavigationStack {
+                    formContent
+                }
+            } else {
+                NavigationView {
+                    formContent
+                }
+            }
+        }
+        .sheet(isPresented: $showingQRPairing) {
+            ADBQRPairingView(
+                onPairingCompleted: { pairedSession in
+                    if pairedSession != nil {
+                        dismiss()
+                    }
+                }
+            )
         }
         .sheet(isPresented: $showingTailscaleAuth) {
             NavigationView {
@@ -468,7 +735,26 @@ struct SessionCreateView: View {
                 useTailscale = false
                 sessionModel.useTailscale = false
             }
+            if !isEditMode {
+                discoveryService.startMonitoring(triggerLANScan: true)
+            }
         }
+    }
+
+    private func applyDiscoveredService(_ service: DiscoveredADBService) {
+        ScrcpyHaptics.lightImpact()
+        hostInput = "adb://\(service.host)"
+        portInput = String(service.port)
+        forceVNCMode = false
+        sessionModel.discoverySource = service.kind.rawValue
+        if !service.serviceName.isEmpty {
+            sessionModel.discoveryServiceName = service.serviceName
+        }
+        if let inferred = service.inferredIdentity, !inferred.isEmpty {
+            sessionModel.deviceIdentity = inferred
+            recognizedIdentity = inferred
+        }
+        probeCurrentDeviceIdentity()
     }
     
     private func setLocalScreenSize() {
@@ -610,9 +896,83 @@ struct SessionCreateView: View {
         return .vnc
     }
     
+    private func deviceMetadataRow(label: LocalizedStringKey, value: String) -> some View {
+        HStack {
+            Text(label)
+                .font(.caption)
+                .foregroundColor(.secondary)
+            Spacer()
+            Text(value)
+                .font(.caption.weight(.medium))
+                .foregroundColor(.primary)
+                .multilineTextAlignment(.trailing)
+        }
+    }
+
+    private func probeCurrentDeviceIdentity() {
+        guard canProbeIdentity else {
+            identityProbeSucceeded = false
+            identityProbeStatusMessage = DeviceIdentityProbeFailureReason.invalidEndpoint.localizedMessage
+            return
+        }
+
+        isProbingIdentity = true
+        identityProbeStatusMessage = nil
+
+        let trimmedHost = hostInput.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmedPort = portInput.trimmingCharacters(in: .whitespacesAndNewlines)
+
+        DeviceIdentityProbeService.shared.refreshIdentityWithOutcome(
+            for: sessionModel,
+            overrideHost: trimmedHost,
+            overridePort: trimmedPort,
+            overrideDeviceType: effectiveDeviceType,
+            overrideUseTailscale: useTailscale,
+            persistToStore: isEditMode
+        ) { outcome in
+            isProbingIdentity = false
+            switch outcome {
+            case .success(let identity):
+                let merged = sessionModel.deviceIdentity?.merged(with: identity) ?? identity
+                sessionModel.deviceIdentity = merged
+                recognizedIdentity = merged
+                identityProbeSucceeded = true
+                let summary = merged.summarySubtitle() ?? merged.resolvedDeviceName ?? merged.resolvedModelDisplay ?? trimmedHost
+                identityProbeStatusMessage = String(
+                    format: NSLocalizedString("Identified: %@", comment: "Device identity probe succeeded banner"),
+                    summary
+                )
+                UINotificationFeedbackGenerator().notificationOccurred(.success)
+            case .failure(let reason):
+                identityProbeSucceeded = false
+                identityProbeStatusMessage = reason.localizedMessage
+                UINotificationFeedbackGenerator().notificationOccurred(.warning)
+            }
+        }
+    }
+
+    private func saveAndDismissIfValid() {
+        if validateSession() {
+            ScrcpyHaptics.lightImpact()
+            syncInputsToSessionModel()
+            applyForceVNCMode()
+            SessionManager.shared.saveSession(sessionModel)
+            dismiss()
+        } else {
+            showingValidationError = true
+        }
+    }
+
     private func syncInputsToSessionModel() {
         sessionModel.host = hostInput.trimmingCharacters(in: .whitespacesAndNewlines)
         sessionModel.port = portInput.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmedName = sessionModel.sessionName.trimmingCharacters(in: .whitespacesAndNewlines)
+        sessionModel.sessionName = trimmedName
+        sessionModel.hasCustomSessionName = !trimmedName.isEmpty
+        if sessionModel.deviceIdentity == nil,
+           let inferred = DeviceIdentityResolver.inferFromHost(sessionModel.host, deviceType: effectiveDeviceType) {
+            sessionModel.deviceIdentity = inferred
+        }
     }
     
     private func applyForceVNCMode() {
@@ -655,11 +1015,16 @@ struct VideoEncoderSelectionView: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
                 Form {
-                    Section(header: Text("Encoder Options")) {
+                    Section(header: Text("推荐默认选项")) {
                         HStack {
-                            Text("Default Encoder")
-                                .font(.body)
-                                .foregroundColor(.primary)
+                            VStack(alignment: .leading, spacing: 3) {
+                                Text(ADBVideoEncoderAnnotation.defaultOptionLabel)
+                                    .font(.body)
+                                    .foregroundColor(.primary)
+                                Text("由 scrcpy 自动匹配当前编码格式最优硬件编码器")
+                                    .font(.caption)
+                                    .foregroundColor(.secondary)
+                            }
                             Spacer()
                             if selectedEncoder.isEmpty {
                                 Image(systemName: "checkmark")
@@ -668,7 +1033,6 @@ struct VideoEncoderSelectionView: View {
                         }
                         .contentShape(Rectangle())
                         .onTapGesture {
-                            // Add haptic feedback
                             let impactFeedback = UIImpactFeedbackGenerator(style: .light)
                             impactFeedback.impactOccurred()
                             
@@ -687,15 +1051,23 @@ struct VideoEncoderSelectionView: View {
                     }
                     
                     if !encoders.isEmpty {
-                        Section(header: Text("Detected Encoders")) {
+                        Section(header: Text("已检测到的编码器（硬件优先 · 软编沉底）")) {
                             ForEach(encoders, id: \.encoderName) { encoder in
+                                let info = ADBVideoEncoderAnnotation.describe(
+                                    encoderName: encoder.encoderName,
+                                    mediaType: encoder.mediaType
+                                )
                                 HStack {
-                                    VStack(alignment: .leading, spacing: 2) {
+                                    VStack(alignment: .leading, spacing: 3) {
                                         Text(encoder.encoderName)
                                             .font(.body)
-                                            .foregroundColor(.primary)
-                                        Text(encoder.mediaType)
+                                            .foregroundColor(info.isSoftware ? .secondary : .primary)
+                                        Text(info.label)
                                             .font(.caption)
+                                            .fontWeight(.medium)
+                                            .foregroundColor(info.isSoftware ? .orange : .green)
+                                        Text(encoder.mediaType)
+                                            .font(.caption2)
                                             .foregroundColor(.secondary)
                                     }
                                     Spacer()
@@ -706,7 +1078,6 @@ struct VideoEncoderSelectionView: View {
                                 }
                                 .contentShape(Rectangle())
                                 .onTapGesture {
-                                    // Add haptic feedback
                                     let impactFeedback = UIImpactFeedbackGenerator(style: .light)
                                     impactFeedback.impactOccurred()
                                     
@@ -764,10 +1135,19 @@ struct VideoEncoderSelectionView: View {
                 isLoading = false
                 
                 if success {
-                    // Filter to only show video encoders (mediaType starts with "video/")
-                    encoders = detector.mediaEncoders.filter { encoder in
-                        encoder.mediaType.lowercased().hasPrefix("video/")
-                    }
+                    // Filter to video encoders and sort: hardware encoders first, software encoders last.
+                    encoders = detector.mediaEncoders
+                        .filter { encoder in
+                            encoder.mediaType.lowercased().hasPrefix("video/")
+                        }
+                        .sorted { lhs, rhs in
+                            let leftInfo = ADBVideoEncoderAnnotation.describe(encoderName: lhs.encoderName, mediaType: lhs.mediaType)
+                            let rightInfo = ADBVideoEncoderAnnotation.describe(encoderName: rhs.encoderName, mediaType: rhs.mediaType)
+                            if leftInfo.sortRank != rightInfo.sortRank {
+                                return leftInfo.sortRank < rightInfo.sortRank
+                            }
+                            return lhs.encoderName.localizedCaseInsensitiveCompare(rhs.encoderName) == .orderedAscending
+                        }
                 } else {
                     var fullErrorMessage = error?.localizedDescription ?? NSLocalizedString("Failed to detect encoders. Please check your connection and try again.", comment: "Detection failure default message")
                     
