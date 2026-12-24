@@ -28,6 +28,7 @@ import androidx.core.view.updatePadding
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
+import com.fengkaobanli.scrcpycam.companion.CompanionBridge
 import com.fengkaobanli.scrcpycam.databinding.ActivityMainBinding
 import com.fengkaobanli.scrcpycam.device.ConnectedPeerCardModel
 import com.fengkaobanli.scrcpycam.device.DeviceCardPresentation
@@ -48,6 +49,7 @@ import com.fengkaobanli.scrcpycam.stream.VirtualCamEngine
 import com.google.android.material.button.MaterialButton
 import com.google.android.material.chip.Chip
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
+import com.scrcpy.remote.companion.CompanionService
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -65,6 +67,15 @@ class MainActivity : AppCompatActivity() {
     private var cachedEndpoints: List<LocalEndpointInfo> = emptyList()
     private var lastRenderedPeers: List<ConnectedPeerCardModel>? = null
     private var diagnosticsExpanded = false
+
+    private val companionRunningListener = CompanionService.RunningStateListener {
+        runOnUiThread {
+            if (!isDestroyed && !isFinishing) {
+                refreshCompanionCard()
+                renderDiagnosticsIfExpanded()
+            }
+        }
+    }
 
     private val requestNotifPermissionAndStart = registerForActivityResult(
         ActivityResultContracts.RequestPermission(),
@@ -97,6 +108,7 @@ class MainActivity : AppCompatActivity() {
         setupListeners()
         refreshLocalEndpoints()
         refreshPermissionAndPowerChips()
+        refreshCompanionCard()
         renderStatus(lastSnapshot.copy(config = currentConfig, listenPort = currentConfig.listenPort))
         observeServiceFlows()
     }
@@ -104,8 +116,10 @@ class MainActivity : AppCompatActivity() {
     override fun onStart() {
         super.onStart()
         ServiceStateBus.setUiForeground(true)
+        CompanionBridge.addRunningStateListener(companionRunningListener)
         refreshLocalEndpoints()
         refreshPermissionAndPowerChips()
+        refreshCompanionCard()
         if (!ServiceStateBus.status.value.serviceRunning) {
             probeRecamStatusAsync()
         }
@@ -114,10 +128,12 @@ class MainActivity : AppCompatActivity() {
     override fun onResume() {
         super.onResume()
         refreshPermissionAndPowerChips()
+        refreshCompanionCard()
         renderDiagnosticsIfExpanded()
     }
 
     override fun onStop() {
+        CompanionBridge.removeRunningStateListener(companionRunningListener)
         ServiceStateBus.setUiForeground(false)
         super.onStop()
     }
@@ -315,6 +331,7 @@ class MainActivity : AppCompatActivity() {
         val refreshAction: (View) -> Unit = {
             refreshLocalEndpoints()
             refreshPermissionAndPowerChips()
+            refreshCompanionCard()
             probeRecamStatusAsync()
         }
         binding.btnRefreshIps.setOnClickListener(refreshAction)
@@ -445,8 +462,28 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
+        binding.chipNotifListenerStatus.setOnClickListener {
+            openNotificationListenerSettings()
+        }
+
         binding.chipBatteryStatus.setOnClickListener {
             openBatteryOptimizationSettings()
+        }
+
+        binding.btnToggleCompanionService.setOnClickListener {
+            if (CompanionBridge.isServiceRunning()) {
+                CompanionBridge.stopService(this)
+                Toast.makeText(this, R.string.companion_stopped_toast, Toast.LENGTH_SHORT).show()
+            } else {
+                CompanionBridge.startService(this)
+                Toast.makeText(this, R.string.companion_started_toast, Toast.LENGTH_SHORT).show()
+            }
+            refreshCompanionCard()
+            renderDiagnosticsIfExpanded()
+        }
+
+        binding.btnOpenNotifListenerSettings.setOnClickListener {
+            openNotificationListenerSettings()
         }
 
         binding.rowToggleDiagnostics.setOnClickListener {
@@ -479,6 +516,34 @@ class MainActivity : AppCompatActivity() {
         if (!launched) {
             Toast.makeText(this, R.string.battery_settings_unavailable_toast, Toast.LENGTH_SHORT).show()
         }
+    }
+
+    private fun openNotificationListenerSettings() {
+        val intent = CompanionBridge.buildNotificationListenerSettingsIntent()
+        val launched = runCatching {
+            startActivity(intent)
+            true
+        }.getOrDefault(false)
+        if (!launched) {
+            Toast.makeText(this, R.string.notif_listener_settings_unavailable_toast, Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    private fun refreshCompanionCard() {
+        val running = CompanionBridge.isServiceRunning()
+        binding.tvCompanionStatusPill.setText(
+            if (running) R.string.companion_pill_running else R.string.companion_pill_stopped,
+        )
+        applyPillColors(
+            binding.tvCompanionStatusPill,
+            if (running) StatusTone.ACTIVE else StatusTone.NEUTRAL,
+        )
+        binding.tvCompanionSummary.setText(
+            if (running) R.string.companion_summary_running else R.string.companion_summary_stopped,
+        )
+        binding.btnToggleCompanionService.setText(
+            if (running) R.string.btn_stop_companion else R.string.btn_start_companion,
+        )
     }
 
     private fun startReceiverWithPermissionCheck() {
@@ -519,6 +584,16 @@ class MainActivity : AppCompatActivity() {
             if (notifOk) R.string.status_perm_notif_granted else R.string.status_perm_notif_missing,
         )
         styleStatusChip(binding.chipNotifStatus, if (notifOk) StatusTone.ACTIVE else StatusTone.WAITING)
+
+        val notifListenerOk = CompanionBridge.isNotificationAccessGranted(this)
+        binding.chipNotifListenerStatus.setText(
+            if (notifListenerOk) R.string.status_perm_notif_listener_granted
+            else R.string.status_perm_notif_listener_missing,
+        )
+        styleStatusChip(
+            binding.chipNotifListenerStatus,
+            if (notifListenerOk) StatusTone.ACTIVE else StatusTone.NEUTRAL,
+        )
 
         val batteryOk = isIgnoringBatteryOptimizations()
         binding.chipBatteryStatus.setText(
@@ -931,6 +1006,8 @@ class MainActivity : AppCompatActivity() {
         endpoints = cachedEndpoints,
         notificationsGranted = isNotificationPermissionGranted(),
         ignoringBatteryOptimizations = isIgnoringBatteryOptimizations(),
+        companionRunning = CompanionBridge.isServiceRunning(),
+        notificationListenerGranted = CompanionBridge.isNotificationAccessGranted(this),
     )
 
     private fun applyPillColors(view: TextView, tone: StatusTone) {

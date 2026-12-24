@@ -122,6 +122,8 @@ object DeviceCardPresentation {
         endpoints: List<LocalEndpointInfo>,
         notificationsGranted: Boolean,
         ignoringBatteryOptimizations: Boolean,
+        companionRunning: Boolean = false,
+        notificationListenerGranted: Boolean = false,
     ): String {
         val recam = if (snapshot.serviceRunning) snapshot.recamStatus else probedRecam
         val engineName = if (snapshot.config.engine == VirtualCamEngine.SYSTEM_RECAM) {
@@ -140,6 +142,7 @@ object DeviceCardPresentation {
             appendLine("设备型号：${deviceInfo.formattedModelWithCode}")
             appendLine("系统版本：${deviceInfo.androidVersionLabel}${deviceInfo.primaryAbi?.let { " · $it" } ?: ""}")
             appendLine("接收服务：${if (snapshot.serviceRunning) "运行中" else "已停止"} · 端口 ${snapshot.config.listenPort} · 引擎 $engineName")
+            appendLine("伴生服务：${if (companionRunning) "运行中" else "已停止"} · localabstract:scrcpy_companion · 协议 v3")
             appendLine("虚拟相机：${if (snapshot.config.enabled) "已开启" else "直通放行"} · 镜头 ${formatLensLabel(snapshot.config.lensFilter)} · 震动同步 ${if (snapshot.config.hapticSyncEnabled) "开启" else "关闭"}")
             if (snapshot.config.engine == VirtualCamEngine.SYSTEM_RECAM) {
                 appendLine(
@@ -150,7 +153,7 @@ object DeviceCardPresentation {
                 )
             }
             appendLine("监听地址：$endpointText")
-            append("权限与省电：通知${if (notificationsGranted) "已授权" else "未授权"} · 电池优化${if (ignoringBatteryOptimizations) "不受限制" else "系统受控"}")
+            append("权限与省电：通知${if (notificationsGranted) "已授权" else "未授权"} · 通知使用权${if (notificationListenerGranted) "已授权" else "未授权"} · 电池优化${if (ignoringBatteryOptimizations) "不受限制" else "系统受控"}")
         }
     }
 

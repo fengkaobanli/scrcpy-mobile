@@ -1041,6 +1041,14 @@
                             app:chipCornerRadius="999dp" />
 
                         <com.google.android.material.chip.Chip
+                            android:id="@+id/chipNotifListenerStatus"
+                            style="@style/Widget.Material3.Chip.Assist"
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:text="@string/status_perm_notif_listener_missing"
+                            app:chipCornerRadius="999dp" />
+
+                        <com.google.android.material.chip.Chip
                             android:id="@+id/chipBatteryStatus"
                             style="@style/Widget.Material3.Chip.Assist"
                             android:layout_width="wrap_content"
@@ -1057,6 +1065,88 @@
                             android:text="@string/status_engine_pill_root_ok"
                             app:chipCornerRadius="999dp" />
                     </com.google.android.material.chip.ChipGroup>
+
+                    <!-- Merged Android Companion Service Inner Card -->
+                    <com.google.android.material.card.MaterialCardView
+                        style="@style/Widget.ScrcpyCam.Card.Inner"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="10dp">
+
+                        <LinearLayout
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:orientation="vertical"
+                            android:padding="14dp">
+
+                            <LinearLayout
+                                android:layout_width="match_parent"
+                                android:layout_height="wrap_content"
+                                android:gravity="center_vertical"
+                                android:orientation="horizontal">
+
+                                <TextView
+                                    android:layout_width="0dp"
+                                    android:layout_height="wrap_content"
+                                    android:layout_weight="1"
+                                    android:text="@string/companion_section_title"
+                                    android:textAppearance="?attr/textAppearanceTitleSmall"
+                                    android:textColor="?attr/colorOnSurface"
+                                    android:textStyle="bold" />
+
+                                <TextView
+                                    android:id="@+id/tvCompanionStatusPill"
+                                    android:layout_width="wrap_content"
+                                    android:layout_height="wrap_content"
+                                    android:background="@drawable/bg_m3_pill"
+                                    android:paddingHorizontal="10dp"
+                                    android:paddingVertical="4dp"
+                                    android:text="@string/companion_pill_stopped"
+                                    android:textAppearance="?attr/textAppearanceLabelSmall"
+                                    android:textStyle="bold" />
+                            </LinearLayout>
+
+                            <TextView
+                                android:id="@+id/tvCompanionSummary"
+                                android:layout_width="match_parent"
+                                android:layout_height="wrap_content"
+                                android:layout_marginTop="6dp"
+                                android:lineSpacingExtra="2dp"
+                                android:text="@string/companion_summary_stopped"
+                                android:textAppearance="?attr/textAppearanceBodySmall"
+                                android:textColor="?attr/colorOnSurfaceVariant" />
+
+                            <LinearLayout
+                                android:layout_width="match_parent"
+                                android:layout_height="wrap_content"
+                                android:layout_marginTop="10dp"
+                                android:gravity="center_vertical"
+                                android:orientation="horizontal">
+
+                                <com.google.android.material.button.MaterialButton
+                                    android:id="@+id/btnToggleCompanionService"
+                                    style="@style/Widget.Material3.Button.TonalButton"
+                                    android:layout_width="wrap_content"
+                                    android:layout_height="38dp"
+                                    android:insetTop="0dp"
+                                    android:insetBottom="0dp"
+                                    android:text="@string/btn_start_companion"
+                                    android:textSize="12sp"
+                                    app:cornerRadius="999dp" />
+
+                                <com.google.android.material.button.MaterialButton
+                                    android:id="@+id/btnOpenNotifListenerSettings"
+                                    style="@style/Widget.Material3.Button.TextButton"
+                                    android:layout_width="wrap_content"
+                                    android:layout_height="38dp"
+                                    android:layout_marginStart="8dp"
+                                    android:insetTop="0dp"
+                                    android:insetBottom="0dp"
+                                    android:text="@string/btn_open_notif_listener_settings"
+                                    android:textSize="12sp" />
+                            </LinearLayout>
+                        </LinearLayout>
+                    </com.google.android.material.card.MaterialCardView>
 
                     <!-- Power & Lifecycle Notice -->
                     <com.google.android.material.card.MaterialCardView
